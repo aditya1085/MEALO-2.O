@@ -1,0 +1,6 @@
+{
+  "name": "MEALO",
+  "description": "Bilingual (English and Hindi) college canteen pre-order and order-tracking web application.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

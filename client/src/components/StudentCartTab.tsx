@@ -12,7 +12,8 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
-import type { CartLine, OrderRecord } from '../lib/types';
+import type { CartLine, OrderNotificationDelivery, OrderRecord } from '../lib/types';
+import { DigitalBillPanel } from './DigitalBillPanel';
 import { FoodImage } from './FoodImage';
 
 interface StudentCartTabProps {
@@ -21,8 +22,9 @@ interface StudentCartTabProps {
   isPlacing: boolean;
   errorMessage: string | null;
   confirmedOrder: OrderRecord | null;
-  onChangeQuantity: (itemId: number, delta: number) => void;
-  onRemoveItem: (itemId: number) => void;
+  confirmedDelivery?: OrderNotificationDelivery | null;
+  onChangeQuantity: (itemId: string, delta: number) => void;
+  onRemoveItem: (itemId: string) => void;
   onPlaceOrder: () => void;
   onGoToMenu: () => void;
   onTrackOrder: () => void;
@@ -34,6 +36,7 @@ export function StudentCartTab({
   isPlacing,
   errorMessage,
   confirmedOrder,
+  confirmedDelivery,
   onChangeQuantity,
   onRemoveItem,
   onPlaceOrder,
@@ -76,13 +79,15 @@ export function StudentCartTab({
           <div className="bg-[#17378C] text-white rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
             <div>
               <p className="text-xs font-medium text-white/75">{t('orderNumberLabel')}</p>
-              <p className="text-3xl font-bold text-white tabular-nums">#{confirmedOrder.id}</p>
+              <p className="text-3xl font-bold text-white tabular-nums">#{confirmedOrder.order_number}</p>
             </div>
             <div className="text-right">
               <p className="text-xs font-medium text-white/75">{t('cartTotalLabel')}</p>
               <p className="text-2xl font-bold text-[#E5A11E] tabular-nums">₹{confirmedOrder.total_amount}</p>
             </div>
           </div>
+
+          <DigitalBillPanel order={confirmedOrder} delivery={confirmedDelivery} />
 
           <div className="space-y-3 border-t border-[#E4DDD0] pt-4">
             {confirmedOrder.items.map((line) => {

@@ -1,25 +1,17 @@
-// AI-assisted draft - reviewed by team
-// Main Express server entry point serving API routes and Vite frontend on port 3000.
+// Main Express server entry point serving menu images, image upload API, and Vite frontend on port 3000.
 
 import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { initializeDatabase } from './db/database.ts';
-import { seedDatabase } from './db/seed.ts';
 import { adminRouter } from './server/routes/adminRoutes.ts';
-import { authRouter } from './server/routes/authRoutes.ts';
-import { staffRouter } from './server/routes/staffRoutes.ts';
-import { studentRouter } from './server/routes/studentRoutes.ts';
+import { notificationRouter } from './server/routes/notificationRoutes.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
 
 async function startServer(): Promise<void> {
-  initializeDatabase();
-  seedDatabase();
-
   const app = express();
   const httpServer = http.createServer(app);
   app.set('trust proxy', 1);
@@ -42,10 +34,8 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
-  app.use('/api/auth', authRouter);
-  app.use('/api/student', studentRouter);
-  app.use('/api/staff', staffRouter);
   app.use('/api/admin', adminRouter);
+  app.use('/api/notifications', notificationRouter);
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'not_found' });

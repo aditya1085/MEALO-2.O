@@ -6,6 +6,7 @@ import { hashPassword } from '../server/password.ts';
 
 interface SeedUser {
   name: string;
+  campus_id: string;
   email: string;
   password: string;
   role: 'admin' | 'staff' | 'student';
@@ -26,6 +27,7 @@ interface SeedMenuItem {
 const INITIAL_USERS: SeedUser[] = [
   {
     name: 'Meera Deshmukh',
+    campus_id: 'ADM-001',
     email: 'admin@mealo.edu',
     password: 'admin123',
     role: 'admin',
@@ -33,6 +35,7 @@ const INITIAL_USERS: SeedUser[] = [
   },
   {
     name: 'Ramesh Kumar',
+    campus_id: 'STF-001',
     email: 'staff@mealo.edu',
     password: 'staff123',
     role: 'staff',
@@ -40,6 +43,7 @@ const INITIAL_USERS: SeedUser[] = [
   },
   {
     name: 'Aarav Sharma',
+    campus_id: '2024CS101',
     email: 'aarav@mealo.edu',
     password: 'student123',
     role: 'student',
@@ -47,6 +51,7 @@ const INITIAL_USERS: SeedUser[] = [
   },
   {
     name: 'Priya Verma',
+    campus_id: '2024EC102',
     email: 'priya@mealo.edu',
     password: 'student123',
     role: 'student',
@@ -54,6 +59,7 @@ const INITIAL_USERS: SeedUser[] = [
   },
   {
     name: 'Kabir Patel',
+    campus_id: '2024ME103',
     email: 'kabir@mealo.edu',
     password: 'student123',
     role: 'student',
@@ -208,12 +214,13 @@ export function seedDatabase(): void {
   const userCountRow = db.prepare('SELECT COUNT(*) AS count FROM users').get() as { count: number };
   if (userCountRow.count === 0) {
     const insertUser = db.prepare(
-      'INSERT INTO users (name, email, password_hash, role, preferred_language) VALUES (?, ?, ?, ?, ?)'
+      'INSERT INTO users (name, campus_id, email, password_hash, role, preferred_language, email_verified) VALUES (?, ?, ?, ?, ?, ?, 1)'
     );
     const seedUsersTx = db.transaction((users: SeedUser[]) => {
       for (const user of users) {
         insertUser.run(
           user.name,
+          user.campus_id,
           user.email,
           hashPassword(user.password),
           user.role,
@@ -222,6 +229,16 @@ export function seedDatabase(): void {
       }
     });
     seedUsersTx(INITIAL_USERS);
+  } else {
+    const backfillCampusId = db.prepare(
+      'UPDATE users SET campus_id = ?, email_verified = 1 WHERE LOWER(email) = ? AND campus_id IS NULL'
+    );
+    const backfillUsersTx = db.transaction((users: SeedUser[]) => {
+      for (const user of users) {
+        backfillCampusId.run(user.campus_id, user.email.toLowerCase());
+      }
+    });
+    backfillUsersTx(INITIAL_USERS);
   }
 
   const menuCountRow = db.prepare('SELECT COUNT(*) AS count FROM menu_items').get() as { count: number };

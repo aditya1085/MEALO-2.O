@@ -1,52 +1,23 @@
-// AI-assisted draft - reviewed by team
-// Lightweight fetch wrapper that attaches the in-memory Bearer token to API requests.
+// Auth user types and lightweight error shape shared across auth and admin user management.
 
 import type { Language } from '../i18n';
 
 export type UserRole = 'student' | 'staff' | 'admin';
 
 export interface AuthUser {
-  id: number;
+  id: string;
+  uid: string;
   name: string;
+  campus_id: string | null;
+  whatsapp_number: string | null;
   email: string;
   role: UserRole;
   preferred_language: Language;
+  email_verified: boolean;
 }
 
 export interface ApiError extends Error {
-  status: number;
+  status?: number;
   code: string;
-}
-
-export async function apiRequest<T>(
-  path: string,
-  options: {
-    method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
-    body?: unknown;
-    token?: string | null;
-  } = {}
-): Promise<T> {
-  const headers: Record<string, string> = {};
-  if (options.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (options.token) {
-    headers.Authorization = `Bearer ${options.token}`;
-  }
-
-  const response = await fetch(path, {
-    method: options.method ?? 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
-
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(typeof data.error === 'string' ? data.error : 'request_failed') as ApiError;
-    error.status = response.status;
-    error.code = typeof data.error === 'string' ? data.error : 'request_failed';
-    throw error;
-  }
-
-  return data as T;
+  data?: Record<string, unknown>;
 }

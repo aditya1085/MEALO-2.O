@@ -1,0 +1,456 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Verified MEALO user profile storing name, real campus ID, email, role, and preferred UI language.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "User full name.",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "campus_id": {
+          "type": "string",
+          "description": "Real college or campus ID (uppercase alphanumeric, dash, underscore), or empty string before completion.",
+          "minLength": 0,
+          "maxLength": 32,
+          "pattern": "^(|[A-Z0-9_-]{4,32})$"
+        },
+        "whatsapp_number": {
+          "type": "string",
+          "description": "Normalized WhatsApp number in E.164 format (+countrycode and digits) or empty string before entry.",
+          "minLength": 0,
+          "maxLength": 20,
+          "pattern": "^(|\\+[1-9]\\d{7,14})$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified user email address.",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "role": {
+          "type": "string",
+          "description": "Application access role.",
+          "enum": ["student", "staff", "admin"]
+        },
+        "preferred_language": {
+          "type": "string",
+          "description": "Preferred bilingual UI language code.",
+          "enum": ["en", "hi"]
+        },
+        "email_verified": {
+          "type": "boolean",
+          "description": "Whether the account email is verified."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "campus_id",
+        "whatsapp_number",
+        "email",
+        "role",
+        "preferred_language",
+        "email_verified",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MenuItem": {
+      "title": "MenuItem",
+      "description": "Bilingual canteen dish with price, local WebP image path, availability, and active flag.",
+      "type": "object",
+      "properties": {
+        "name_en": {
+          "type": "string",
+          "description": "Dish name in English.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "name_hi": {
+          "type": "string",
+          "description": "Dish name in Hindi.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "category_en": {
+          "type": "string",
+          "description": "Category label in English.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "category_hi": {
+          "type": "string",
+          "description": "Category label in Hindi.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "price": {
+          "type": "number",
+          "description": "Dish unit price in INR (0 to 10000)."
+        },
+        "image_path": {
+          "type": "string",
+          "description": "Local WebP image path under /images/menu/ or empty string when omitted.",
+          "minLength": 0,
+          "maxLength": 255,
+          "pattern": "^(|/images/menu/[a-zA-Z0-9._-]+\\.webp)$"
+        },
+        "is_available": {
+          "type": "boolean",
+          "description": "Whether dish is currently in stock."
+        },
+        "is_active": {
+          "type": "boolean",
+          "description": "Whether dish is visible on the active canteen menu."
+        },
+        "sort_order": {
+          "type": "number",
+          "description": "Display ordering index."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when item was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when item was last updated."
+        }
+      },
+      "required": [
+        "name_en",
+        "name_hi",
+        "category_en",
+        "category_hi",
+        "price",
+        "image_path",
+        "is_available",
+        "is_active",
+        "sort_order",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Canteen pre-order or counter walk-in order tracked from received to collected or cancelled.",
+      "type": "object",
+      "properties": {
+        "order_number": {
+          "type": "string",
+          "description": "Human-friendly canteen pickup token code.",
+          "minLength": 2,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9-]+$"
+        },
+        "user_id": {
+          "type": "string",
+          "description": "Owner UID for online orders, or 'walk_in' for counter walk-in orders.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(walk_in|[a-zA-Z0-9_\\-]+)$"
+        },
+        "customer_name": {
+          "type": "string",
+          "description": "Display name for kitchen queue.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "campus_id": {
+          "type": "string",
+          "description": "Customer Campus ID snapshot on the digital bill/token.",
+          "minLength": 0,
+          "maxLength": 32,
+          "pattern": "^(|[A-Z0-9_-]{4,32})$"
+        },
+        "notify_email": {
+          "type": "string",
+          "description": "Customer email snapshot for bill/token and status notifications.",
+          "minLength": 0,
+          "maxLength": 254
+        },
+        "notify_whatsapp": {
+          "type": "string",
+          "description": "Customer WhatsApp number snapshot in E.164 format or empty string.",
+          "minLength": 0,
+          "maxLength": 20,
+          "pattern": "^(|\\+[1-9]\\d{7,14})$"
+        },
+        "order_type": {
+          "type": "string",
+          "description": "Order origin.",
+          "enum": ["online", "walk_in"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Current order lifecycle status.",
+          "enum": ["received", "preparing", "ready", "collected", "cancelled"]
+        },
+        "total_amount": {
+          "type": "number",
+          "description": "Total order price in INR."
+        },
+        "order_date": {
+          "type": "string",
+          "description": "Calendar date in YYYY-MM-DD format for daily reports.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "item_count": {
+          "type": "number",
+          "description": "Total number of dish units in the order."
+        },
+        "items_summary": {
+          "type": "string",
+          "description": "Readable summary of ordered dishes for CSV export.",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when order was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when order status was last updated."
+        }
+      },
+      "required": [
+        "order_number",
+        "user_id",
+        "customer_name",
+        "campus_id",
+        "notify_email",
+        "notify_whatsapp",
+        "order_type",
+        "status",
+        "total_amount",
+        "order_date",
+        "item_count",
+        "items_summary",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrderItem": {
+      "title": "OrderItem",
+      "description": "Individual line item belonging to an order subcollection.",
+      "type": "object",
+      "properties": {
+        "order_id": {
+          "type": "string",
+          "description": "Parent order document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "order_owner_id": {
+          "type": "string",
+          "description": "Owner UID matching parent order user_id or 'walk_in'.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(walk_in|[a-zA-Z0-9_\\-]+)$"
+        },
+        "order_date": {
+          "type": "string",
+          "description": "Calendar date YYYY-MM-DD matching parent order.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "item_id": {
+          "type": "string",
+          "description": "Referenced menu_items document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name_en": {
+          "type": "string",
+          "description": "Snapshot English dish name at time of order.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "name_hi": {
+          "type": "string",
+          "description": "Snapshot Hindi dish name at time of order.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "image_path": {
+          "type": "string",
+          "description": "Snapshot local WebP image path or empty string.",
+          "minLength": 0,
+          "maxLength": 255,
+          "pattern": "^(|/images/menu/[a-zA-Z0-9._-]+\\.webp)$"
+        },
+        "quantity": {
+          "type": "number",
+          "description": "Integer quantity between 1 and 50."
+        },
+        "unit_price": {
+          "type": "number",
+          "description": "Unit price in INR at time of order."
+        }
+      },
+      "required": [
+        "order_id",
+        "order_owner_id",
+        "order_date",
+        "item_id",
+        "name_en",
+        "name_hi",
+        "image_path",
+        "quantity",
+        "unit_price"
+      ]
+    },
+    "WasteRecord": {
+      "title": "WasteRecord",
+      "description": "Canteen food waste log entry recorded by staff.",
+      "type": "object",
+      "properties": {
+        "waste_date": {
+          "type": "string",
+          "description": "Calendar date YYYY-MM-DD.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "item_id": {
+          "type": "string",
+          "description": "Referenced menu_items document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name_en": {
+          "type": "string",
+          "description": "Dish name in English.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "name_hi": {
+          "type": "string",
+          "description": "Dish name in Hindi.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "quantity": {
+          "type": "number",
+          "description": "Wasted quantity (1 to 500)."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Waste reason category.",
+          "enum": ["overcooked", "unsold", "expired", "spoiled", "other"]
+        },
+        "logged_by": {
+          "type": "string",
+          "description": "UID of staff/admin who logged the entry.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "logged_by_name": {
+          "type": "string",
+          "description": "Display name of staff/admin who logged the entry.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when waste record was created."
+        }
+      },
+      "required": [
+        "waste_date",
+        "item_id",
+        "name_en",
+        "name_hi",
+        "quantity",
+        "reason",
+        "logged_by",
+        "logged_by_name",
+        "createdAt"
+      ]
+    },
+    "AppSeedMeta": {
+      "title": "AppSeedMeta",
+      "description": "Sentinel metadata tracking one-time menu initialization.",
+      "type": "object",
+      "properties": {
+        "menu_seeded": {
+          "type": "boolean",
+          "description": "True once the initial 14-item menu has been loaded."
+        },
+        "seeded_by": {
+          "type": "string",
+          "description": "Admin UID that triggered initialization.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "seeded_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when initialization ran."
+        }
+      },
+      "required": ["menu_seeded", "seeded_by", "seeded_at"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles containing PII (email, campus_id) and RBAC role. Readable only by owner or admin."
+    },
+    "/menu_items/{itemId}": {
+      "schema": { "$ref": "#/entities/MenuItem" },
+      "description": "Canteen menu catalog readable by verified signed-in users, editable by admin, availability toggled by staff."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Student online orders and staff walk-in counter orders."
+    },
+    "/orders/{orderId}/items/{lineId}": {
+      "schema": { "$ref": "#/entities/OrderItem" },
+      "description": "Line items belonging to an order, validated atomically with the parent order."
+    },
+    "/waste_records/{wasteId}": {
+      "schema": { "$ref": "#/entities/WasteRecord" },
+      "description": "Daily food waste entries logged by canteen staff and reviewed by admin."
+    },
+    "/app_meta/{docId}": {
+      "schema": { "$ref": "#/entities/AppSeedMeta" },
+      "description": "One-time initialization sentinel documents managed by admins."
+    }
+  }
+}

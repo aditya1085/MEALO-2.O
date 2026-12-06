@@ -1,0 +1,372 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default-deny everything unless explicitly allowed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email == 'adityatripathi240815@acropolis.in';
+    }
+
+    function hasUserRole(roleName) {
+      return isVerified()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == roleName;
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || hasUserRole('admin');
+    }
+
+    function isStaff() {
+      return hasUserRole('staff');
+    }
+
+    // --- Validation Helpers ---
+    function isValidUser(data) {
+      return data.keys().hasAll([
+          'uid', 'name', 'campus_id', 'email', 'role',
+          'preferred_language', 'email_verified', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'name', 'campus_id', 'whatsapp_number', 'email', 'role',
+          'preferred_language', 'email_verified', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.campus_id is string && data.campus_id.size() <= 32 && data.campus_id.matches('^(|[A-Z0-9_-]{4,32})$')
+        && (!('whatsapp_number' in data) || (
+          data.whatsapp_number is string
+          && data.whatsapp_number.size() <= 20
+          && data.whatsapp_number.matches('^(|\\+[1-9]\\d{7,14})$')
+        ))
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.role in ['student', 'staff', 'admin']
+        && data.preferred_language in ['en', 'hi']
+        && data.email_verified is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMenuItem(data) {
+      return data.keys().hasAll([
+          'name_en', 'name_hi', 'category_en', 'category_hi', 'price',
+          'image_path', 'is_available', 'is_active', 'sort_order', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name_en', 'name_hi', 'category_en', 'category_hi', 'price',
+          'image_path', 'is_available', 'is_active', 'sort_order', 'createdAt', 'updatedAt'
+        ])
+        && data.name_en is string && data.name_en.size() >= 1 && data.name_en.size() <= 100
+        && data.name_hi is string && data.name_hi.size() >= 1 && data.name_hi.size() <= 100
+        && data.category_en is string && data.category_en.size() >= 1 && data.category_en.size() <= 60
+        && data.category_hi is string && data.category_hi.size() >= 1 && data.category_hi.size() <= 60
+        && (data.price is int || data.price is float) && data.price >= 0 && data.price <= 10000
+        && data.image_path is string && data.image_path.size() <= 255
+        && data.image_path.matches('^(|/images/menu/[a-zA-Z0-9._-]+\\.webp)$')
+        && data.is_available is bool
+        && data.is_active is bool
+        && data.sort_order is int && data.sort_order >= 0 && data.sort_order <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'order_number', 'user_id', 'customer_name', 'order_type',
+          'status', 'total_amount', 'order_date', 'item_count', 'items_summary', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'order_number', 'user_id', 'customer_name', 'campus_id', 'notify_email', 'notify_whatsapp',
+          'order_type', 'status', 'total_amount', 'order_date', 'item_count', 'items_summary', 'createdAt', 'updatedAt'
+        ])
+        && data.order_number is string && data.order_number.size() >= 2 && data.order_number.size() <= 24
+        && data.order_number.matches('^[A-Z0-9-]+$')
+        && data.user_id is string && data.user_id.size() >= 1 && data.user_id.size() <= 128
+        && data.user_id.matches('^(walk_in|[a-zA-Z0-9_\\-]+)$')
+        && data.customer_name is string && data.customer_name.size() >= 1 && data.customer_name.size() <= 80
+        && (!('campus_id' in data) || (
+          data.campus_id is string
+          && data.campus_id.size() <= 32
+          && data.campus_id.matches('^(|[A-Z0-9_-]{4,32})$')
+        ))
+        && (!('notify_email' in data) || (
+          data.notify_email is string
+          && data.notify_email.size() <= 254
+        ))
+        && (!('notify_whatsapp' in data) || (
+          data.notify_whatsapp is string
+          && data.notify_whatsapp.size() <= 20
+          && data.notify_whatsapp.matches('^(|\\+[1-9]\\d{7,14})$')
+        ))
+        && data.order_type in ['online', 'walk_in']
+        && data.status in ['received', 'preparing', 'ready', 'collected', 'cancelled']
+        && (data.total_amount is int || data.total_amount is float) && data.total_amount >= 0 && data.total_amount <= 500000
+        && data.order_date is string && data.order_date.size() == 10 && data.order_date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.item_count is int && data.item_count >= 1 && data.item_count <= 250
+        && data.items_summary is string && data.items_summary.size() >= 1 && data.items_summary.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderItem(data) {
+      return data.keys().hasAll([
+          'order_id', 'order_owner_id', 'order_date', 'item_id',
+          'name_en', 'name_hi', 'image_path', 'quantity', 'unit_price'
+        ])
+        && data.keys().hasOnly([
+          'order_id', 'order_owner_id', 'order_date', 'item_id',
+          'name_en', 'name_hi', 'image_path', 'quantity', 'unit_price'
+        ])
+        && isValidId(data.order_id)
+        && data.order_owner_id is string && data.order_owner_id.size() >= 1 && data.order_owner_id.size() <= 128
+        && data.order_owner_id.matches('^(walk_in|[a-zA-Z0-9_\\-]+)$')
+        && data.order_date is string && data.order_date.size() == 10 && data.order_date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && isValidId(data.item_id)
+        && data.name_en is string && data.name_en.size() >= 1 && data.name_en.size() <= 100
+        && data.name_hi is string && data.name_hi.size() >= 1 && data.name_hi.size() <= 100
+        && data.image_path is string && data.image_path.size() <= 255
+        && data.image_path.matches('^(|/images/menu/[a-zA-Z0-9._-]+\\.webp)$')
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 50
+        && (data.unit_price is int || data.unit_price is float) && data.unit_price >= 0 && data.unit_price <= 10000;
+    }
+
+    function isValidWasteRecord(data) {
+      return data.keys().hasAll([
+          'waste_date', 'item_id', 'name_en', 'name_hi',
+          'quantity', 'reason', 'logged_by', 'logged_by_name', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'waste_date', 'item_id', 'name_en', 'name_hi',
+          'quantity', 'reason', 'logged_by', 'logged_by_name', 'createdAt'
+        ])
+        && data.waste_date is string && data.waste_date.size() == 10 && data.waste_date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && isValidId(data.item_id)
+        && data.name_en is string && data.name_en.size() >= 1 && data.name_en.size() <= 100
+        && data.name_hi is string && data.name_hi.size() >= 1 && data.name_hi.size() <= 100
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 500
+        && data.reason in ['overcooked', 'unsold', 'expired', 'spoiled', 'other']
+        && isValidId(data.logged_by)
+        && data.logged_by_name is string && data.logged_by_name.size() >= 1 && data.logged_by_name.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSeedMeta(data) {
+      return data.keys().hasAll(['menu_seeded', 'seeded_by', 'seeded_at'])
+        && data.keys().hasOnly(['menu_seeded', 'seeded_by', 'seeded_at'])
+        && data.menu_seeded is bool
+        && isValidId(data.seeded_by)
+        && data.seeded_at is timestamp;
+    }
+
+    // --- Startup Connection Check ---
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, write: if false;
+    }
+
+    // --- User Profiles (PII Isolated to Owner or Admin) ---
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(incoming())
+        && ('whatsapp_number' in incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && incoming().email_verified == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().role == 'student' || (incoming().role == 'admin' && isBootstrapAdmin()));
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().email_verified == existing().email_verified
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'campus_id', 'whatsapp_number', 'preferred_language', 'updatedAt']))
+          || (isAdmin()
+            && request.auth.uid != userId
+            && incoming().email_verified == existing().email_verified
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt']))
+          || (isAdmin()
+            && request.auth.uid == userId
+            && incoming().role == existing().role
+            && incoming().email_verified == existing().email_verified
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'campus_id', 'whatsapp_number', 'preferred_language', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // --- Menu Items ---
+    match /menu_items/{itemId} {
+      allow get: if isVerified() && isValidId(itemId);
+      allow list: if isVerified() && (resource.data.is_active == true || isStaff() || isAdmin());
+      allow create: if isAdmin()
+        && isValidId(itemId)
+        && isValidMenuItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(itemId)
+        && isValidMenuItem(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name_en', 'name_hi', 'category_en', 'category_hi', 'price',
+              'image_path', 'is_available', 'is_active', 'sort_order', 'updatedAt'
+            ]))
+          || (isStaff()
+            && existing().is_active == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['is_available', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    // --- Orders & Line Items Subcollection ---
+    match /orders/{orderId} {
+      allow get: if isVerified()
+        && isValidId(orderId)
+        && (existing().user_id == request.auth.uid || isStaff() || isAdmin());
+      allow list: if isVerified()
+        && (resource.data.user_id == request.auth.uid || isStaff() || isAdmin());
+      allow create: if isVerified()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && ('campus_id' in incoming())
+        && ('notify_email' in incoming())
+        && ('notify_whatsapp' in incoming())
+        && incoming().status == 'received'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/orders/$(orderId)/items/line_0)
+        && (
+          (incoming().order_type == 'online'
+            && incoming().user_id == request.auth.uid
+            && (incoming().notify_email == request.auth.token.email || incoming().notify_email == ''))
+          || ((isStaff() || isAdmin()) && incoming().order_type == 'walk_in' && incoming().user_id == 'walk_in')
+        );
+      allow update: if isVerified()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().order_number == existing().order_number
+        && incoming().user_id == existing().user_id
+        && incoming().customer_name == existing().customer_name
+        && incoming().order_type == existing().order_type
+        && incoming().total_amount == existing().total_amount
+        && incoming().order_date == existing().order_date
+        && incoming().item_count == existing().item_count
+        && incoming().items_summary == existing().items_summary
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && (
+          isAdmin()
+          || (existing().user_id == request.auth.uid
+            && existing().status == 'received'
+            && incoming().status == 'cancelled')
+          || (isStaff()
+            && existing().status != 'collected'
+            && existing().status != 'cancelled'
+            && (
+              (existing().status == 'received' && incoming().status in ['preparing', 'cancelled'])
+              || (existing().status == 'preparing' && incoming().status in ['ready', 'cancelled'])
+              || (existing().status == 'ready' && incoming().status in ['collected', 'cancelled'])
+            ))
+        );
+      allow delete: if false;
+
+      match /items/{lineId} {
+        allow get: if isVerified()
+          && isValidId(orderId)
+          && isValidId(lineId)
+          && (get(/databases/$(database)/documents/orders/$(orderId)).data.user_id == request.auth.uid || isStaff() || isAdmin());
+        allow list: if isVerified()
+          && isValidId(orderId)
+          && (resource.data.order_owner_id == request.auth.uid || isStaff() || isAdmin());
+        allow create: if isVerified()
+          && isValidId(orderId)
+          && isValidId(lineId)
+          && isValidOrderItem(incoming())
+          && incoming().order_id == orderId
+          && existsAfter(/databases/$(database)/documents/orders/$(orderId))
+          && incoming().order_owner_id == getAfter(/databases/$(database)/documents/orders/$(orderId)).data.user_id
+          && incoming().order_date == getAfter(/databases/$(database)/documents/orders/$(orderId)).data.order_date
+          && exists(/databases/$(database)/documents/menu_items/$(incoming().item_id))
+          && get(/databases/$(database)/documents/menu_items/$(incoming().item_id)).data.is_active == true
+          && get(/databases/$(database)/documents/menu_items/$(incoming().item_id)).data.is_available == true
+          && get(/databases/$(database)/documents/menu_items/$(incoming().item_id)).data.price == incoming().unit_price
+          && (
+            getAfter(/databases/$(database)/documents/orders/$(orderId)).data.user_id == request.auth.uid
+            || isStaff()
+            || isAdmin()
+          );
+        allow update, delete: if false;
+      }
+    }
+
+    // --- Waste Records ---
+    match /waste_records/{wasteId} {
+      allow get: if isVerified() && isValidId(wasteId) && (isStaff() || isAdmin());
+      allow list: if isStaff() || isAdmin();
+      allow create: if isVerified()
+        && isValidId(wasteId)
+        && isValidWasteRecord(incoming())
+        && (isStaff() || isAdmin())
+        && incoming().logged_by == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/menu_items/$(incoming().item_id));
+      allow update, delete: if false;
+    }
+
+    // --- App Seed Metadata ---
+    match /app_meta/{docId} {
+      allow get: if isVerified() && isValidId(docId);
+      allow list: if false;
+      allow create: if isAdmin()
+        && isValidId(docId)
+        && isValidSeedMeta(incoming())
+        && incoming().seeded_by == request.auth.uid
+        && incoming().seeded_at == request.time;
+      allow update, delete: if false;
+    }
+  }
+}

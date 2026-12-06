@@ -11,13 +11,13 @@ interface StudentMenuTabProps {
   items: MenuItem[];
   isLoading: boolean;
   error: string | null;
-  cartQuantities: Record<number, number>;
+  cartQuantities: Record<string, number>;
   showGuide: boolean;
   animateCards?: boolean;
   cartBumpTick?: number;
   onDismissGuide: () => void;
   onAddItem: (item: MenuItem) => void;
-  onChangeQuantity: (itemId: number, delta: number) => void;
+  onChangeQuantity: (itemId: string, delta: number) => void;
   onGoToCart: () => void;
 }
 

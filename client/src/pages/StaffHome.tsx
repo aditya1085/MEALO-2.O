@@ -1,151 +1,171 @@
-// AI-assisted draft - reviewed by team
-// Coordinates Staff tabs (Live Orders, Sold-out, Walk-in Order), 10-second polling, and new-order highlighting.
+// Coordinates Staff tabs (Live Orders, Sold-out, Walk-in Order, Waste Log) with real-time Firestore queue & new-order highlighting.
 
 import { ClipboardCheck, PlusSquare, Power, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppShell, type NavItem } from '../components/AppShell';
 import { StaffOrdersTab } from '../components/StaffOrdersTab';
 import { StaffSoldOutTab } from '../components/StaffSoldOutTab';
-import { StaffWalkInTab } from '../components/StaffWalkInTab';
+import { StaffWalkInTab, type WalkInCustomerDetails } from '../components/StaffWalkInTab';
 import { StaffWasteTab } from '../components/StaffWasteTab';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import { apiRequest } from '../lib/api';
-import type { MenuItem, OrderRecord, WasteReason, WasteRecord } from '../lib/types';
+import {
+  advanceOrderStatus,
+  cancelOrder,
+  createWasteRecord,
+  getTodayIsoDate,
+  listMenuItems,
+  listTodayWasteRecords,
+  placeOrderAtomic,
+  subscribeStaffOrders,
+  toggleMenuAvailability,
+  triggerOrderNotification,
+} from '../lib/firestoreApi';
+import type {
+  MenuItem,
+  OrderNotificationDelivery,
+  OrderRecord,
+  OrderStatus,
+  WasteReason,
+  WasteRecord,
+} from '../lib/types';
 
 interface StaffHomeProps {
   onLogout: () => void;
 }
 
 export function StaffHome({ onLogout }: StaffHomeProps) {
-  const { token } = useAuth();
+  const { user, getIdToken } = useAuth();
   const { language, t } = useLanguage();
 
   const [activeTab, setActiveTab] = useState<'queue' | 'soldout' | 'walkin' | 'waste'>('queue');
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [isOrdersLoading, setIsOrdersLoading] = useState(true);
   const [ordersError, setOrdersError] = useState<string | null>(null);
-  const [busyOrderId, setBusyOrderId] = useState<number | null>(null);
-  const [highlightedIds, setHighlightedIds] = useState<Set<number>>(new Set());
-  const [pulsingNewIds, setPulsingNewIds] = useState<Set<number>>(new Set());
+  const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
+  const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [highlightedIds, setHighlightedIds] = useState<Set<string>>(new Set());
+  const [pulsingNewIds, setPulsingNewIds] = useState<Set<string>>(new Set());
 
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [isMenuLoading, setIsMenuLoading] = useState(true);
   const [menuError, setMenuError] = useState<string | null>(null);
-  const [togglingItemId, setTogglingItemId] = useState<number | null>(null);
+  const [togglingItemId, setTogglingItemId] = useState<string | null>(null);
 
   const [isSavingWalkIn, setIsSavingWalkIn] = useState(false);
   const [walkInError, setWalkInError] = useState<string | null>(null);
   const [savedWalkInOrder, setSavedWalkInOrder] = useState<OrderRecord | null>(null);
+  const [savedWalkInDelivery, setSavedWalkInDelivery] = useState<OrderNotificationDelivery | null>(null);
 
   const [wasteEntries, setWasteEntries] = useState<WasteRecord[]>([]);
   const [isWasteLoading, setIsWasteLoading] = useState(true);
   const [isSavingWaste, setIsSavingWaste] = useState(false);
   const [wasteError, setWasteError] = useState<string | null>(null);
 
-  const seenOrderIdsRef = useRef<Set<number>>(new Set());
+  const seenOrderIdsRef = useRef<Set<string>>(new Set());
   const hasLoadedOrdersRef = useRef(false);
 
-  const loadOrders = useCallback(async () => {
-    if (!token) return;
-    try {
-      const data = await apiRequest<{ orders: OrderRecord[] }>('/api/staff/orders', { token });
-      const fetched = data.orders;
-
-      if (hasLoadedOrdersRef.current) {
-        const newlyArrived: number[] = [];
-        for (const order of fetched) {
-          if (!seenOrderIdsRef.current.has(order.id) && order.status === 'received') {
-            newlyArrived.push(order.id);
-          }
-        }
-        if (newlyArrived.length > 0) {
-          setHighlightedIds((prev) => {
-            const next = new Set(prev);
-            for (const id of newlyArrived) next.add(id);
-            return next;
-          });
-          setPulsingNewIds((prev) => {
-            const next = new Set(prev);
-            for (const id of newlyArrived) next.add(id);
-            return next;
-          });
-          window.setTimeout(() => {
-            setPulsingNewIds((prev) => {
-              const next = new Set(prev);
-              for (const id of newlyArrived) next.delete(id);
-              return next;
-            });
-          }, 3000);
-        }
-      }
-
-      const nextSeen = new Set<number>();
-      for (const order of fetched) {
-        nextSeen.add(order.id);
-      }
-      seenOrderIdsRef.current = nextSeen;
-      hasLoadedOrdersRef.current = true;
-
-      setOrders(fetched);
-      setOrdersError(null);
-    } catch {
-      setOrdersError(t('errorGeneric'));
-    } finally {
-      setIsOrdersLoading(false);
-    }
-  }, [token, t]);
-
   const loadMenu = useCallback(async () => {
-    if (!token) return;
+    if (!user) return;
     try {
-      const data = await apiRequest<{ items: MenuItem[] }>('/api/staff/menu', { token });
-      setMenuItems(data.items);
+      const items = await listMenuItems(false);
+      setMenuItems(items);
       setMenuError(null);
     } catch {
       setMenuError(t('errorGeneric'));
     } finally {
       setIsMenuLoading(false);
     }
-  }, [token, t]);
+  }, [user, t]);
 
   const loadWaste = useCallback(async () => {
-    if (!token) return;
+    if (!user) return;
     try {
-      const data = await apiRequest<{ entries: WasteRecord[] }>('/api/staff/waste', { token });
-      setWasteEntries(data.entries);
+      const entries = await listTodayWasteRecords(getTodayIsoDate());
+      setWasteEntries(entries);
       setWasteError(null);
     } catch {
       setWasteError(t('errorGeneric'));
     } finally {
       setIsWasteLoading(false);
     }
-  }, [token, t]);
+  }, [user, t]);
 
   useEffect(() => {
-    void loadOrders();
     void loadMenu();
     void loadWaste();
-  }, [loadOrders, loadMenu, loadWaste]);
+  }, [loadMenu, loadWaste]);
 
-  // Auto-refresh live orders every 10 seconds so incoming student orders appear automatically.
+  // Live Firestore listener for incoming kitchen orders.
   useEffect(() => {
-    if (!token) return;
-    const intervalId = window.setInterval(() => {
-      void loadOrders();
-    }, 10000);
-    return () => window.clearInterval(intervalId);
-  }, [token, loadOrders]);
+    if (!user) return;
+    setIsOrdersLoading(true);
+    const unsubscribe = subscribeStaffOrders(
+      (fetched) => {
+        if (hasLoadedOrdersRef.current) {
+          const newlyArrived: string[] = [];
+          for (const order of fetched) {
+            if (!seenOrderIdsRef.current.has(order.id) && order.status === 'received') {
+              newlyArrived.push(order.id);
+            }
+          }
+          if (newlyArrived.length > 0) {
+            setHighlightedIds((prev) => {
+              const next = new Set(prev);
+              for (const id of newlyArrived) next.add(id);
+              return next;
+            });
+            setPulsingNewIds((prev) => {
+              const next = new Set(prev);
+              for (const id of newlyArrived) next.add(id);
+              return next;
+            });
+            window.setTimeout(() => {
+              setPulsingNewIds((prev) => {
+                const next = new Set(prev);
+                for (const id of newlyArrived) next.delete(id);
+                return next;
+              });
+            }, 3000);
+          }
+        }
 
-  async function handleAdvanceOrder(orderId: number) {
-    if (!token) return;
+        const nextSeen = new Set<string>();
+        for (const order of fetched) {
+          nextSeen.add(order.id);
+        }
+        seenOrderIdsRef.current = nextSeen;
+        hasLoadedOrdersRef.current = true;
+
+        setOrders(fetched);
+        setOrdersError(null);
+        setIsOrdersLoading(false);
+      },
+      () => {
+        setOrdersError(t('errorGeneric'));
+        setIsOrdersLoading(false);
+      }
+    );
+
+    return unsubscribe;
+  }, [user, ordersRefreshKey, t]);
+
+  async function handleAdvanceOrder(orderId: string, currentStatus: OrderStatus) {
+    if (!user) return;
     setBusyOrderId(orderId);
     setOrdersError(null);
+    const targetOrder = orders.find((o) => o.id === orderId);
+    const nextStatus: OrderStatus | null =
+      currentStatus === 'received'
+        ? 'preparing'
+        : currentStatus === 'preparing'
+          ? 'ready'
+          : currentStatus === 'ready'
+            ? 'collected'
+            : null;
+
     try {
-      await apiRequest(`/api/staff/orders/${orderId}/advance`, {
-        method: 'POST',
-        token,
-      });
+      await advanceOrderStatus(orderId, currentStatus);
       setHighlightedIds((prev) => {
         if (!prev.has(orderId)) return prev;
         const next = new Set(prev);
@@ -158,24 +178,31 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
         next.delete(orderId);
         return next;
       });
-      await loadOrders();
+
+      if (targetOrder && (nextStatus === 'ready' || nextStatus === 'collected')) {
+        void getIdToken().then((idToken) =>
+          triggerOrderNotification({
+            idToken,
+            order: { ...targetOrder, status: nextStatus },
+            event: nextStatus,
+            language,
+          })
+        );
+      }
     } catch {
       setOrdersError(t('errorGeneric'));
-      await loadOrders();
     } finally {
       setBusyOrderId(null);
     }
   }
 
-  async function handleCancelOrder(orderId: number) {
-    if (!token) return;
+  async function handleCancelOrder(orderId: string) {
+    if (!user) return;
     setBusyOrderId(orderId);
     setOrdersError(null);
+    const targetOrder = orders.find((o) => o.id === orderId);
     try {
-      await apiRequest(`/api/staff/orders/${orderId}/cancel`, {
-        method: 'POST',
-        token,
-      });
+      await cancelOrder(orderId);
       setHighlightedIds((prev) => {
         if (!prev.has(orderId)) return prev;
         const next = new Set(prev);
@@ -188,27 +215,36 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
         next.delete(orderId);
         return next;
       });
-      await loadOrders();
+
+      if (targetOrder) {
+        void getIdToken().then((idToken) =>
+          triggerOrderNotification({
+            idToken,
+            order: { ...targetOrder, status: 'cancelled' },
+            event: 'cancelled',
+            language,
+          })
+        );
+      }
     } catch {
       setOrdersError(t('errorGeneric'));
-      await loadOrders();
     } finally {
       setBusyOrderId(null);
     }
   }
 
   async function handleToggleAvailability(item: MenuItem) {
-    if (!token) return;
+    if (!user) return;
     setTogglingItemId(item.id);
     setMenuError(null);
     try {
       const nextAvailable = item.is_available !== 1;
-      const data = await apiRequest<{ item: MenuItem }>(`/api/staff/menu/${item.id}/availability`, {
-        method: 'PATCH',
-        body: { isAvailable: nextAvailable },
-        token,
-      });
-      setMenuItems((prev) => prev.map((existing) => (existing.id === item.id ? data.item : existing)));
+      await toggleMenuAvailability(item.id, nextAvailable);
+      setMenuItems((prev) =>
+        prev.map((existing) =>
+          existing.id === item.id ? { ...existing, is_available: nextAvailable ? 1 : 0 } : existing
+        )
+      );
     } catch {
       setMenuError(t('errorGeneric'));
     } finally {
@@ -216,46 +252,56 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
     }
   }
 
-  async function handleSaveWalkInOrder(quantities: Record<number, number>): Promise<boolean> {
-    if (!token) return false;
+  async function handleSaveWalkInOrder(
+    quantities: Record<string, number>,
+    customer: WalkInCustomerDetails
+  ): Promise<boolean> {
+    if (!user) return false;
     const itemsPayload = Object.entries(quantities)
       .filter(([, qty]) => qty > 0)
-      .map(([idStr, quantity]) => ({ itemId: Number(idStr), quantity }));
+      .map(([itemId, quantity]) => ({ itemId, quantity }));
 
     if (itemsPayload.length === 0) return false;
 
     setIsSavingWalkIn(true);
     setWalkInError(null);
+    setSavedWalkInDelivery(null);
 
     try {
-      const response = await fetch('/api/staff/walkin-orders', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ items: itemsPayload }),
+      const result = await placeOrderAtomic({
+        userId: user.uid,
+        customerName: customer.customerName || 'Walk-in',
+        campusId: customer.campusId,
+        notifyEmail: customer.notifyEmail,
+        notifyWhatsapp: customer.notifyWhatsapp,
+        orderType: 'walk_in',
+        items: itemsPayload,
       });
 
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        if (response.status === 409 && Array.isArray(data.unavailableItems)) {
-          const names = (data.unavailableItems as Array<{ name_en: string; name_hi: string }>)
-            .map((entry) => (language === 'hi' ? entry.name_hi : entry.name_en))
-            .join(', ');
-          setWalkInError(`${t('errorItemsUnavailable')} ${names}`);
-          await loadMenu();
-        } else {
-          setWalkInError(t('errorGeneric'));
-        }
+      if (!result.ok) {
+        const names = result.unavailableItems
+          .map((entry) => (language === 'hi' ? entry.name_hi : entry.name_en))
+          .join(', ');
+        setWalkInError(`${t('errorItemsUnavailable')} ${names}`);
+        await loadMenu();
         return false;
       }
 
-      setSavedWalkInOrder(data.order as OrderRecord);
-      await loadOrders();
+      setSavedWalkInOrder(result.order);
+      void getIdToken().then(async (idToken) => {
+        const delivery = await triggerOrderNotification({
+          idToken,
+          order: result.order,
+          event: 'received',
+          language,
+        });
+        if (delivery) {
+          setSavedWalkInDelivery(delivery);
+        }
+      });
       return true;
     } catch {
-      setWalkInError(t('errorNetwork'));
+      setWalkInError(t('errorGeneric'));
       return false;
     } finally {
       setIsSavingWalkIn(false);
@@ -263,20 +309,25 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
   }
 
   async function handleLogWaste(payload: {
-    itemId: number;
+    itemId: string;
     quantity: number;
     reason: WasteReason;
   }): Promise<boolean> {
-    if (!token) return false;
+    if (!user) return false;
+    const item = menuItems.find((m) => m.id === payload.itemId);
+    if (!item) return false;
+
     setIsSavingWaste(true);
     setWasteError(null);
     try {
-      const data = await apiRequest<{ entry: WasteRecord }>('/api/staff/waste', {
-        method: 'POST',
-        body: payload,
-        token,
+      const entry = await createWasteRecord({
+        item,
+        quantity: payload.quantity,
+        reason: payload.reason,
+        loggedByUid: user.uid,
+        loggedByName: user.name,
       });
-      setWasteEntries((prev) => [data.entry, ...prev]);
+      setWasteEntries((prev) => [entry, ...prev]);
       return true;
     } catch {
       setWasteError(t('errorGeneric'));
@@ -319,8 +370,8 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
           highlightedIds={highlightedIds}
           pulsingNewIds={pulsingNewIds}
           busyOrderId={busyOrderId}
-          onRefresh={() => void loadOrders()}
-          onAdvanceOrder={(orderId) => void handleAdvanceOrder(orderId)}
+          onRefresh={() => setOrdersRefreshKey((k) => k + 1)}
+          onAdvanceOrder={(orderId, currentStatus) => void handleAdvanceOrder(orderId, currentStatus)}
           onCancelOrder={(orderId) => void handleCancelOrder(orderId)}
         />
       )}
@@ -341,12 +392,16 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
           isSaving={isSavingWalkIn}
           errorMessage={walkInError}
           savedOrder={savedWalkInOrder}
+          savedDelivery={savedWalkInDelivery}
           onSaveWalkInOrder={handleSaveWalkInOrder}
-          onResetSaved={() => setSavedWalkInOrder(null)}
+          onResetSaved={() => {
+            setSavedWalkInOrder(null);
+            setSavedWalkInDelivery(null);
+          }}
           onViewQueue={() => {
             setSavedWalkInOrder(null);
+            setSavedWalkInDelivery(null);
             setActiveTab('queue');
-            void loadOrders();
           }}
         />
       )}

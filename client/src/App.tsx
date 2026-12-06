@@ -1,10 +1,10 @@
-// AI-assisted draft - reviewed by team
-// Root SPA router enforcing role-based paths and redirecting unauthenticated visitors to login.
+// Root SPA router enforcing role-based paths, Firebase Auth readiness, and ErrorBoundary protection.
 
 import { useCallback, useEffect, useState } from 'react';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { LanguageProvider } from './context/LanguageContext';
-import type { AuthUser, UserRole } from './lib/api';
+import { LanguageProvider, useLanguage } from './context/LanguageContext';
+import type { UserRole } from './lib/api';
 import { AdminHome } from './pages/AdminHome';
 import { ForbiddenView } from './pages/ForbiddenView';
 import { LoginPage } from './pages/LoginPage';
@@ -16,7 +16,8 @@ function getRolePath(role: UserRole): string {
 }
 
 function RouterView() {
-  const { user, logout } = useAuth();
+  const { user, authReady, logout } = useAuth();
+  const { t } = useLanguage();
   const [pathname, setPathname] = useState<string>(() => window.location.pathname);
 
   const navigate = useCallback((nextPath: string, replace = false) => {
@@ -40,6 +41,7 @@ function RouterView() {
 
   // Keep URL aligned with authentication state so wrong paths never stick.
   useEffect(() => {
+    if (!authReady) return;
     if (!user) {
       if (pathname !== '/login' && pathname !== '/') {
         navigate('/login', true);
@@ -51,24 +53,32 @@ function RouterView() {
     if (pathname === '/' || pathname === '/login') {
       navigate(expectedPath, true);
     }
-  }, [user, pathname, navigate]);
-
-  function handleLoginSuccess(signedInUser: AuthUser) {
-    navigate(getRolePath(signedInUser.role), true);
-  }
+  }, [authReady, user, pathname, navigate]);
 
   function handleLogout() {
-    logout();
-    navigate('/login', true);
+    void logout().then(() => {
+      navigate('/login', true);
+    });
+  }
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F7F2E8] text-[#17378C]">
+        <div className="text-center space-y-2">
+          <p className="font-script text-4xl font-bold">{t('appName')}</p>
+          <p className="text-sm text-[#5A6275]">{t('loading')}</p>
+        </div>
+      </div>
+    );
   }
 
   if (!user) {
-    return <LoginPage onLoginSuccess={handleLoginSuccess} />;
+    return <LoginPage />;
   }
 
   const expectedPath = getRolePath(user.role);
 
-  // Block accessing another role's path on the client as well as on the server.
+  // Block accessing another role's path on the client as well as in Firestore security rules.
   if (
     (pathname === '/student' || pathname === '/staff' || pathname === '/admin') &&
     pathname !== expectedPath
@@ -92,10 +102,12 @@ function RouterView() {
 
 export default function App() {
   return (
-    <LanguageProvider>
-      <AuthProvider>
-        <RouterView />
-      </AuthProvider>
-    </LanguageProvider>
+    <ErrorBoundary>
+      <LanguageProvider>
+        <AuthProvider>
+          <RouterView />
+        </AuthProvider>
+      </LanguageProvider>
+    </ErrorBoundary>
   );
 }

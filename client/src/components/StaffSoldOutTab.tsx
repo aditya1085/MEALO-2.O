@@ -9,7 +9,7 @@ interface StaffSoldOutTabProps {
   items: MenuItem[];
   isLoading: boolean;
   errorMessage: string | null;
-  togglingItemId: number | null;
+  togglingItemId: string | null;
   onToggleAvailability: (item: MenuItem) => void;
 }
 

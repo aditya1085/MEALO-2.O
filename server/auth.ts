@@ -10,9 +10,11 @@ export type LanguageCode = 'en' | 'hi';
 export interface AuthUser {
   id: number;
   name: string;
+  campus_id: string | null;
   email: string;
   role: UserRole;
   preferred_language: LanguageCode;
+  email_verified?: number;
 }
 
 export interface AuthenticatedRequest extends Request {
@@ -31,6 +33,28 @@ const TOKEN_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 
 function signSegment(encodedPayload: string): string {
   return createHmac('sha256', SESSION_SECRET).update(encodedPayload).digest('base64url');
+}
+
+export function hashVerificationCode(
+  userId: number,
+  purpose: 'verify_email' | 'reset_password',
+  code: string
+): string {
+  return createHmac('sha256', SESSION_SECRET)
+    .update(`${purpose}:${userId}:${code}`)
+    .digest('hex');
+}
+
+export function verifyVerificationCodeHash(
+  userId: number,
+  purpose: 'verify_email' | 'reset_password',
+  code: string,
+  storedHash: string
+): boolean {
+  const candidate = hashVerificationCode(userId, purpose, code);
+  const candidateBuf = Buffer.from(candidate, 'utf-8');
+  const storedBuf = Buffer.from(storedHash, 'utf-8');
+  return candidateBuf.length === storedBuf.length && timingSafeEqual(candidateBuf, storedBuf);
 }
 
 export function createAuthToken(userId: number, role: UserRole): string {

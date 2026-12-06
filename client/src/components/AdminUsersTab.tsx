@@ -11,7 +11,7 @@ interface AdminUsersTabProps {
   users: AuthUser[];
   isLoading: boolean;
   errorMessage: string | null;
-  onChangeUserRole: (userId: number, role: UserRole) => Promise<boolean>;
+  onChangeUserRole: (userId: string, role: UserRole) => Promise<boolean>;
 }
 
 export function AdminUsersTab({
@@ -22,10 +22,10 @@ export function AdminUsersTab({
 }: AdminUsersTabProps) {
   const { user: currentUser } = useAuth();
   const { t } = useLanguage();
-  const [updatingId, setUpdatingId] = useState<number | null>(null);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
 
-  async function handleRoleChange(userId: number, nextRole: UserRole) {
+  async function handleRoleChange(userId: string, nextRole: UserRole) {
     setUpdatingId(userId);
     try {
       const ok = await onChangeUserRole(userId, nextRole);
@@ -71,14 +71,18 @@ export function AdminUsersTab({
               <thead>
                 <tr className="border-b border-[#E4DDD0] bg-[#FAF7F0] text-xs font-bold text-[#5A6275]">
                   <th className="py-3 px-4">{t('userColName')}</th>
+                  <th className="py-3 px-4">{t('userColCampusId')}</th>
+                  <th className="py-3 px-4">{t('userColWhatsapp')}</th>
                   <th className="py-3 px-4">{t('userColEmail')}</th>
+                  <th className="py-3 px-4">{t('userColStatus')}</th>
                   <th className="py-3 px-4">{t('userColLanguage')}</th>
                   <th className="py-3 px-4">{t('userColRole')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E4DDD0]">
                 {users.map((entry) => {
-                  const isSelf = currentUser?.id === entry.id;
+                  const isSelf = currentUser?.uid === entry.uid;
+                  const isVerified = entry.email_verified;
                   return (
                     <tr key={entry.id} className="hover:bg-[#FAF7F0]/70">
                       <td className="py-3 px-4 font-semibold text-[#1B243B]">
@@ -89,7 +93,24 @@ export function AdminUsersTab({
                           </span>
                         )}
                       </td>
+                      <td className="py-3 px-4 font-semibold text-[#17378C] tabular-nums whitespace-nowrap">
+                        {entry.campus_id || '—'}
+                      </td>
+                      <td className="py-3 px-4 text-[#5A6275] tabular-nums whitespace-nowrap">
+                        {entry.whatsapp_number || '—'}
+                      </td>
                       <td className="py-3 px-4 text-[#5A6275] tabular-nums">{entry.email}</td>
+                      <td className="py-3 px-4">
+                        <span
+                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                            isVerified
+                              ? 'bg-[#DCF0E6] text-[#1B6B4A]'
+                              : 'bg-[#FFF3D6] text-[#B77911]'
+                          }`}
+                        >
+                          {isVerified ? t('userVerified') : t('userPending')}
+                        </span>
+                      </td>
                       <td className="py-3 px-4 text-[#5A6275]">
                         {entry.preferred_language === 'hi' ? t('languageHindi') : t('languageEnglish')}
                       </td>

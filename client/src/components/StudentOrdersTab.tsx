@@ -5,6 +5,7 @@ import { AlertCircle, RefreshCw, UtensilsCrossed, Wallet, XCircle } from 'lucide
 import { useState } from 'react';
 import { useLanguage } from '../context/LanguageContext';
 import type { OrderRecord, OrderStatus } from '../lib/types';
+import { DigitalBillPanel } from './DigitalBillPanel';
 import { FoodImage } from './FoodImage';
 import { OrderProgressBar } from './OrderProgressBar';
 
@@ -12,9 +13,9 @@ interface StudentOrdersTabProps {
   orders: OrderRecord[];
   isLoading: boolean;
   errorMessage: string | null;
-  cancellingId: number | null;
+  cancellingId: string | null;
   onRefresh: () => void;
-  onCancelOrder: (orderId: number) => void;
+  onCancelOrder: (orderId: string) => void;
   onGoToMenu: () => void;
 }
 
@@ -72,7 +73,7 @@ export function StudentOrdersTab({
   onGoToMenu,
 }: StudentOrdersTabProps) {
   const { language, t } = useLanguage();
-  const [confirmingCancelId, setConfirmingCancelId] = useState<number | null>(null);
+  const [confirmingCancelId, setConfirmingCancelId] = useState<string | null>(null);
 
   const currentOrders = orders.filter(
     (o) => o.status === 'received' || o.status === 'preparing' || o.status === 'ready'
@@ -92,7 +93,7 @@ export function StudentOrdersTab({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2 text-sm">
-              <span className="font-bold text-base text-[#17378C] tabular-nums">#{order.id}</span>
+              <span className="font-bold text-base text-[#17378C] tabular-nums">#{order.order_number}</span>
               <span aria-hidden="true" className="text-[#5A6275]">·</span>
               <span className={`font-semibold ${getStatusTextClass(order.status)}`}>
                 {t(getStatusLabelKey(order.status))}
@@ -133,6 +134,8 @@ export function StudentOrdersTab({
             );
           })}
         </div>
+
+        <DigitalBillPanel order={order} compact />
 
         {canCancel && (
           <div className="border-t border-[#E4DDD0] pt-3.5 flex flex-wrap items-center gap-2">
@@ -185,7 +188,7 @@ export function StudentOrdersTab({
         </div>
 
         <div className="flex items-center gap-3">
-          <span className="text-xs text-[#5A6275]">{t('autoRefreshNote')}</span>
+          <span className="text-xs text-[#5A6275]">{t('realtimeNote')}</span>
           <button
             type="button"
             onClick={onRefresh}

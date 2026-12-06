@@ -1,7 +1,19 @@
 // AI-assisted draft - reviewed by team
 // Admin menu management: add items in English & Hindi, edit items/prices, upload photos, and hide or restore items.
 
-import { AlertCircle, CheckCircle2, Eye, EyeOff, Pencil, Plus, Save, Trash2, Upload, X } from 'lucide-react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  FolderOpen,
+  Pencil,
+  Plus,
+  Save,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useLanguage } from '../context/LanguageContext';
 import type { MenuItem } from '../lib/types';
@@ -34,6 +46,9 @@ interface AdminMenuTabProps {
   items: MenuItem[];
   isLoading: boolean;
   errorMessage: string | null;
+  canSeedMenu?: boolean;
+  isSeedingMenu?: boolean;
+  onSeedMenu?: () => Promise<void>;
   onCreateItem: (payload: {
     name_en: string;
     name_hi: string;
@@ -44,7 +59,7 @@ interface AdminMenuTabProps {
     is_available: boolean;
   }) => Promise<boolean>;
   onUpdateItem: (
-    itemId: number,
+    itemId: string,
     payload: {
       name_en?: string;
       name_hi?: string;
@@ -57,24 +72,31 @@ interface AdminMenuTabProps {
     }
   ) => Promise<boolean>;
   onUploadImage: (file: File) => Promise<string>;
+  onPickImageFromDrive?: () => Promise<{ image_path: string; driveFileName: string } | null>;
 }
 
 export function AdminMenuTab({
   items,
   isLoading,
   errorMessage,
+  canSeedMenu = false,
+  isSeedingMenu = false,
+  onSeedMenu,
   onCreateItem,
   onUpdateItem,
   onUploadImage,
+  onPickImageFromDrive,
 }: AdminMenuTabProps) {
   const { t, language } = useLanguage();
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [editingItemId, setEditingItemId] = useState<number | null>(null);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [form, setForm] = useState<AdminMenuFormValues>(EMPTY_FORM);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [isPickingFromDrive, setIsPickingFromDrive] = useState(false);
+  const [driveFileName, setDriveFileName] = useState<string | null>(null);
 
   function startEdit(item: MenuItem) {
     setEditingItemId(item.id);
@@ -119,6 +141,7 @@ export function AdminMenuTab({
     }
 
     setIsUploadingImage(true);
+    setDriveFileName(null);
     try {
       const uploadedPath = await onUploadImage(file);
       setForm((prev) => ({ ...prev, image_path: uploadedPath }));
@@ -126,6 +149,23 @@ export function AdminMenuTab({
       setValidationError(error instanceof Error ? error.message : t('errorGeneric'));
     } finally {
       setIsUploadingImage(false);
+    }
+  }
+
+  async function handleDrivePick() {
+    if (!onPickImageFromDrive) return;
+    setValidationError(null);
+    setIsPickingFromDrive(true);
+    try {
+      const result = await onPickImageFromDrive();
+      if (result) {
+        setForm((prev) => ({ ...prev, image_path: result.image_path }));
+        setDriveFileName(result.driveFileName);
+      }
+    } catch (error) {
+      setValidationError(error instanceof Error ? error.message : t('drivePickerError'));
+    } finally {
+      setIsPickingFromDrive(false);
     }
   }
 
@@ -198,6 +238,20 @@ export function AdminMenuTab({
         <div className="flex items-center gap-2 p-3.5 rounded-2xl border border-[#17378C]/25 bg-[#E9EFFB] text-sm font-semibold text-[#17378C]">
           <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>{t('adminMenuSaved')}</span>
+        </div>
+      )}
+
+      {!isLoading && items.length === 0 && canSeedMenu && onSeedMenu && (
+        <div className="bg-[#E9EFFB] border border-[#CFD9F2] rounded-3xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <p className="text-sm font-medium text-[#17378C]">{t('seedMenuHint')}</p>
+          <button
+            type="button"
+            disabled={isSeedingMenu}
+            onClick={() => void onSeedMenu()}
+            className="min-h-[44px] px-5 py-2 rounded-full bg-[#17378C] hover:bg-[#10286B] disabled:opacity-60 text-white text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {isSeedingMenu ? t('seedingMenu') : t('seedMenuButton')}
+          </button>
         </div>
       )}
 
@@ -319,14 +373,28 @@ export function AdminMenuTab({
                 id="menu-image-upload"
                 type="file"
                 accept="image/jpeg,image/png,image/webp"
-                disabled={isUploadingImage || isSaving}
+                disabled={isUploadingImage || isPickingFromDrive || isSaving}
                 onChange={(e) => void handleImageFileChange(e)}
                 className="sr-only"
               />
+              {onPickImageFromDrive && (
+                <button
+                  type="button"
+                  disabled={isUploadingImage || isPickingFromDrive || isSaving}
+                  onClick={() => void handleDrivePick()}
+                  className="min-h-[40px] px-4 py-2 rounded-full border border-[#17378C]/25 bg-white hover:bg-[#E9EFFB] disabled:opacity-60 text-xs font-semibold text-[#17378C] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{isPickingFromDrive ? t('pickingFromDrive') : t('pickFromDriveButton')}</span>
+                </button>
+              )}
               {form.image_path && (
                 <button
                   type="button"
-                  onClick={() => setForm((prev) => ({ ...prev, image_path: null }))}
+                  onClick={() => {
+                    setForm((prev) => ({ ...prev, image_path: null }));
+                    setDriveFileName(null);
+                  }}
                   className="min-h-[40px] px-4 py-2 rounded-full border border-[#C03B2B]/30 bg-white hover:bg-[#C03B2B]/5 text-xs font-semibold text-[#C03B2B] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -334,6 +402,11 @@ export function AdminMenuTab({
                 </button>
               )}
             </div>
+            {driveFileName && (
+              <p className="text-xs font-medium text-[#17378C]">
+                {t('driveFileSelectedLabel')}: {driveFileName}
+              </p>
+            )}
             <p className="text-xs text-[#5A6275]">{t('imageUploadHint')}</p>
           </div>
         </div>
@@ -341,7 +414,7 @@ export function AdminMenuTab({
         <div className="flex flex-wrap items-center gap-3 pt-1">
           <button
             type="submit"
-            disabled={isSaving || isUploadingImage}
+            disabled={isSaving || isUploadingImage || isPickingFromDrive}
             className="min-h-[44px] px-5 py-2 rounded-full bg-[#17378C] hover:bg-[#10286B] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
           >
             {editingItemId !== null ? (

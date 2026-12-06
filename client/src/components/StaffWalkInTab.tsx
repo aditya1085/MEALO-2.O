@@ -1,34 +1,56 @@
-// AI-assisted draft - reviewed by team
-// Staff walk-in counter order page: pick items, adjust quantities, and save as walk_in with no user.
+// Staff walk-in counter order page: pick items, optionally attach Campus ID / Email / WhatsApp for digital bill, and save walk-in order.
 
 import { AlertCircle, CheckCircle2, ClipboardCheck, Minus, Plus, PlusSquare } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useLanguage } from '../context/LanguageContext';
-import type { MenuItem, OrderRecord } from '../lib/types';
+import { normalizeWhatsappNumber } from '../lib/firestoreApi';
+import type { MenuItem, OrderNotificationDelivery, OrderRecord } from '../lib/types';
+import { DigitalBillPanel } from './DigitalBillPanel';
+
+export interface WalkInCustomerDetails {
+  customerName?: string;
+  campusId?: string;
+  notifyEmail?: string;
+  notifyWhatsapp?: string;
+}
 
 interface StaffWalkInTabProps {
   items: MenuItem[];
   isSaving: boolean;
   errorMessage: string | null;
   savedOrder: OrderRecord | null;
-  onSaveWalkInOrder: (quantities: Record<number, number>) => Promise<boolean>;
+  savedDelivery?: OrderNotificationDelivery | null;
+  onSaveWalkInOrder: (
+    quantities: Record<string, number>,
+    customer: WalkInCustomerDetails
+  ) => Promise<boolean>;
   onResetSaved: () => void;
   onViewQueue: () => void;
 }
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const CAMPUS_ID_RE = /^[A-Z0-9_-]{4,32}$/;
 
 export function StaffWalkInTab({
   items,
   isSaving,
   errorMessage,
   savedOrder,
+  savedDelivery,
   onSaveWalkInOrder,
   onResetSaved,
   onViewQueue,
 }: StaffWalkInTabProps) {
   const { language, t } = useLanguage();
-  const [quantities, setQuantities] = useState<Record<number, number>>({});
+  const [quantities, setQuantities] = useState<Record<string, number>>({});
+  const [customerName, setCustomerName] = useState('');
+  const [campusId, setCampusId] = useState('');
+  const [notifyEmail, setNotifyEmail] = useState('');
+  const [notifyWhatsapp, setNotifyWhatsapp] = useState('');
+  const [validationError, setValidationError] = useState<string | null>(null);
 
-  function changeQty(itemId: number, delta: number) {
+  function changeQty(itemId: string, delta: number) {
+    setValidationError(null);
     setQuantities((prev) => {
       const next = (prev[itemId] ?? 0) + delta;
       if (next <= 0) {
@@ -52,9 +74,36 @@ export function StaffWalkInTab({
   );
 
   async function handleSave() {
-    const ok = await onSaveWalkInOrder(quantities);
+    setValidationError(null);
+    const trimmedCampus = campusId.trim().toUpperCase();
+    const trimmedEmail = notifyEmail.trim().toLowerCase();
+    const normalizedWa = normalizeWhatsappNumber(notifyWhatsapp);
+
+    if (trimmedCampus && !CAMPUS_ID_RE.test(trimmedCampus)) {
+      setValidationError(t('errorInvalidCampusId'));
+      return;
+    }
+    if (trimmedEmail && !EMAIL_RE.test(trimmedEmail)) {
+      setValidationError(t('errorInvalidEmail'));
+      return;
+    }
+    if (notifyWhatsapp.trim() && (normalizedWa === null || normalizedWa === '')) {
+      setValidationError(t('errorInvalidWhatsapp'));
+      return;
+    }
+
+    const ok = await onSaveWalkInOrder(quantities, {
+      customerName: customerName.trim() || 'Walk-in',
+      campusId: trimmedCampus,
+      notifyEmail: trimmedEmail,
+      notifyWhatsapp: normalizedWa ?? '',
+    });
     if (ok) {
       setQuantities({});
+      setCustomerName('');
+      setCampusId('');
+      setNotifyEmail('');
+      setNotifyWhatsapp('');
     }
   }
 
@@ -67,7 +116,7 @@ export function StaffWalkInTab({
             <div>
               <h1 className="text-2xl font-bold text-[#17378C]">{t('staffWalkInSavedTitle')}</h1>
               <p className="text-sm text-[#5A6275] mt-1">
-                {t('orderTypeWalkIn')} · #{savedOrder.id}
+                {t('orderTypeWalkIn')} · #{savedOrder.order_number}
               </p>
             </div>
           </div>
@@ -75,13 +124,15 @@ export function StaffWalkInTab({
           <div className="bg-[#17378C] text-white rounded-2xl p-5 flex items-center justify-between">
             <div>
               <p className="text-xs text-white/75">{t('orderNumberLabel')}</p>
-              <p className="text-3xl font-bold text-white tabular-nums">#{savedOrder.id}</p>
+              <p className="text-3xl font-bold text-white tabular-nums">#{savedOrder.order_number}</p>
             </div>
             <div className="text-right">
               <p className="text-xs text-white/75">{t('cartTotalLabel')}</p>
               <p className="text-2xl font-bold text-[#E5A11E] tabular-nums">₹{savedOrder.total_amount}</p>
             </div>
           </div>
+
+          <DigitalBillPanel order={savedOrder} delivery={savedDelivery} />
 
           <div className="flex flex-col sm:flex-row gap-3">
             <button
@@ -106,6 +157,8 @@ export function StaffWalkInTab({
     );
   }
 
+  const combinedError = validationError || errorMessage;
+
   return (
     <div className="space-y-5">
       <div>
@@ -113,13 +166,13 @@ export function StaffWalkInTab({
         <p className="text-sm text-[#5A6275] mt-1">{t('staffWalkInHelper')}</p>
       </div>
 
-      {errorMessage && (
+      {combinedError && (
         <div
           role="alert"
           className="flex items-start gap-2.5 p-3.5 rounded-2xl border border-[#C03B2B]/30 bg-[#C03B2B]/5 text-sm text-[#C03B2B]"
         >
           <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
-          <span>{errorMessage}</span>
+          <span>{combinedError}</span>
         </div>
       )}
 
@@ -202,6 +255,42 @@ export function StaffWalkInTab({
             </div>
           )}
 
+          <div className="space-y-2.5 border-b border-[#E4DDD0] pb-4">
+            <p className="text-xs font-bold text-[#17378C]">{t('walkInBillOptionalHeading')}</p>
+            <input
+              type="text"
+              value={customerName}
+              onChange={(e) => setCustomerName(e.target.value)}
+              placeholder={t('fullNamePlaceholder')}
+              aria-label={t('fullNameLabel')}
+              className="w-full min-h-[40px] px-3 py-1.5 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B] placeholder:text-[#5A6275]/60 focus:outline-none focus:bg-white focus:border-[#17378C]"
+            />
+            <input
+              type="text"
+              value={campusId}
+              onChange={(e) => setCampusId(e.target.value.toUpperCase())}
+              placeholder={t('campusIdPlaceholder')}
+              aria-label={t('campusIdLabel')}
+              className="w-full min-h-[40px] px-3 py-1.5 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B] placeholder:text-[#5A6275]/60 focus:outline-none focus:bg-white focus:border-[#17378C] uppercase tabular-nums"
+            />
+            <input
+              type="tel"
+              value={notifyWhatsapp}
+              onChange={(e) => setNotifyWhatsapp(e.target.value)}
+              placeholder={t('whatsappPlaceholder')}
+              aria-label={t('whatsappLabel')}
+              className="w-full min-h-[40px] px-3 py-1.5 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B] placeholder:text-[#5A6275]/60 focus:outline-none focus:bg-white focus:border-[#17378C] tabular-nums"
+            />
+            <input
+              type="email"
+              value={notifyEmail}
+              onChange={(e) => setNotifyEmail(e.target.value)}
+              placeholder={t('emailPlaceholder')}
+              aria-label={t('emailLabel')}
+              className="w-full min-h-[40px] px-3 py-1.5 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B] placeholder:text-[#5A6275]/60 focus:outline-none focus:bg-white focus:border-[#17378C]"
+            />
+          </div>
+
           <div className="flex items-center justify-between">
             <span className="text-sm font-medium text-[#5A6275]">{t('cartTotalLabel')}</span>
             <span className="text-2xl font-bold text-[#17378C] tabular-nums">₹{totalAmount}</span>
@@ -221,3 +310,4 @@ export function StaffWalkInTab({
     </div>
   );
 }
+

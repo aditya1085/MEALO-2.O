@@ -1,11 +1,10 @@
-// AI-assisted draft - reviewed by team
 // Shared frontend TypeScript interfaces for menu items, cart lines, orders, waste logs, and admin reports.
 
 export type OrderStatus = 'received' | 'preparing' | 'ready' | 'collected' | 'cancelled';
 export type WasteReason = 'overcooked' | 'unsold' | 'expired' | 'spoiled' | 'other';
 
 export interface MenuItem {
-  id: number;
+  id: string;
   name_en: string;
   name_hi: string;
   category_en: string;
@@ -14,6 +13,7 @@ export interface MenuItem {
   image_path: string | null;
   is_available: number;
   is_active: number;
+  sort_order?: number;
 }
 
 export interface CartLine {
@@ -22,9 +22,9 @@ export interface CartLine {
 }
 
 export interface OrderItemDetail {
-  id: number;
-  order_id: number;
-  item_id: number;
+  id: string;
+  order_id: string;
+  item_id: string;
   quantity: number;
   unit_price: number;
   name_en: string;
@@ -32,22 +32,35 @@ export interface OrderItemDetail {
   image_path: string | null;
 }
 
+export interface OrderNotificationDelivery {
+  emailSent: boolean;
+  emailConfigured: boolean;
+  whatsappSent: boolean;
+  whatsappConfigured: boolean;
+}
+
 export interface OrderRecord {
-  id: number;
-  user_id: number | null;
+  id: string;
+  order_number: string;
+  user_id: string | null;
   customer_name?: string | null;
+  campus_id?: string | null;
+  notify_email?: string | null;
+  notify_whatsapp?: string | null;
   order_type: 'online' | 'walk_in';
   status: OrderStatus;
   total_amount: number;
+  order_date?: string;
+  items_summary?: string;
   created_at: string;
   updated_at: string;
   items: OrderItemDetail[];
 }
 
 export interface WasteRecord {
-  id: number;
+  id: string;
   waste_date: string;
-  item_id: number;
+  item_id: string;
   quantity: number;
   reason: WasteReason;
   created_at: string;
@@ -62,7 +75,7 @@ export interface AdminReportData {
   revenueToday: number;
   statusCounts: Record<OrderStatus, number>;
   topItems: Array<{
-    id: number;
+    id: string;
     name_en: string;
     name_hi: string;
     total_quantity: number;

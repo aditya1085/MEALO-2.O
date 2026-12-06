@@ -12,7 +12,7 @@ interface StaffWasteTabProps {
   isLoading: boolean;
   isSaving: boolean;
   errorMessage: string | null;
-  onLogWaste: (payload: { itemId: number; quantity: number; reason: WasteReason }) => Promise<boolean>;
+  onLogWaste: (payload: { itemId: string; quantity: number; reason: WasteReason }) => Promise<boolean>;
 }
 
 const WASTE_REASONS: Array<{
@@ -55,14 +55,14 @@ export function StaffWasteTab({
   onLogWaste,
 }: StaffWasteTabProps) {
   const { language, t } = useLanguage();
-  const [itemId, setItemId] = useState<number>(items[0]?.id ?? 0);
+  const [itemId, setItemId] = useState<string>(items[0]?.id ?? '');
   const [quantity, setQuantity] = useState<number>(1);
   const [reason, setReason] = useState<WasteReason>('unsold');
   const [savedNotice, setSavedNotice] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (itemId === 0 && items.length > 0) {
+    if (!itemId && items.length > 0) {
       setItemId(items[0].id);
     }
   }, [items, itemId]);
@@ -119,7 +119,7 @@ export function StaffWasteTab({
             <select
               id="waste-item"
               value={itemId}
-              onChange={(e) => setItemId(Number(e.target.value))}
+              onChange={(e) => setItemId(e.target.value)}
               className="w-full min-h-[48px] px-3.5 py-2 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B] focus:outline-none focus:bg-white focus:border-[#17378C]"
             >
               {items.map((item) => (

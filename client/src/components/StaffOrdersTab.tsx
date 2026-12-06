@@ -255,16 +255,13 @@ export function StaffOrdersTab({
                         {t(getStatusLabelKey(order.status))}
                       </span>
                       {isNewHighlight && (
-                        <>
-                          <span aria-hidden="true" className="text-[#5A6275]">·</span>
-                          <span
-                            className={`text-xs font-bold text-[#B77911] whitespace-nowrap ${
-                              isPulsingNew ? 'underline underline-offset-2' : ''
-                            }`}
-                          >
-                            {t('newOrderBadge')}
-                          </span>
-                        </>
+                        <span
+                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#E5A11E] text-[#1B243B] text-xs font-bold whitespace-nowrap ${
+                            isPulsingNew ? 'mealo-new-pulse' : ''
+                          }`}
+                        >
+                          {t('newOrderBadge')}
+                        </span>
                       )}
                     </div>
 
@@ -332,7 +329,7 @@ export function StaffOrdersTab({
                             setConfirmingCancelId(null);
                             onCancelOrder(order.id);
                           }}
-                          className="min-h-[48px] px-4 py-2 rounded-full bg-[#C03B2B] hover:bg-[#A33022] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center gap-1.5 transition-none cursor-pointer"
+                          className="min-h-[48px] px-4 py-2 rounded-full bg-[#C03B2B] hover:bg-[#A33022] active:bg-[#8E281C] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center gap-1.5 transition-none cursor-pointer"
                         >
                           <XCircle className="w-4 h-4" aria-hidden="true" />
                           <span>{t('confirmCancelButton')}</span>
@@ -341,7 +338,7 @@ export function StaffOrdersTab({
                           type="button"
                           disabled={isBusy}
                           onClick={() => setConfirmingCancelId(null)}
-                          className="min-h-[48px] px-4 py-2 rounded-full border border-[#E4DDD0] bg-[#FAF7F0] hover:bg-[#E9EFFB] text-[#1B243B] text-sm font-semibold transition-none cursor-pointer"
+                          className="min-h-[48px] px-4 py-2 rounded-full border border-[#E4DDD0] bg-[#FAF7F0] hover:bg-[#E9EFFB] active:bg-[#DCE6F8] text-[#1B243B] text-sm font-semibold transition-none cursor-pointer"
                         >
                           {t('keepOrderButton')}
                         </button>
@@ -351,7 +348,7 @@ export function StaffOrdersTab({
                         type="button"
                         disabled={isBusy}
                         onClick={() => setConfirmingCancelId(order.id)}
-                        className="min-h-[48px] px-4 py-2 rounded-full border border-[#C03B2B]/40 bg-white hover:bg-[#C03B2B]/5 text-[#C03B2B] text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-none cursor-pointer"
+                        className="min-h-[48px] px-4 py-2 rounded-full border border-[#C03B2B]/40 bg-white hover:bg-[#C03B2B]/5 active:bg-[#C03B2B]/15 text-[#C03B2B] text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-none cursor-pointer"
                       >
                         <XCircle className="w-4 h-4" aria-hidden="true" />
                         <span>{t('cancelOrderButton')}</span>

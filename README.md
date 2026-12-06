@@ -39,9 +39,10 @@ See `FILES.md` for a full file-by-file directory map, `CREDITS.md` and `MISSING_
 
 ## Images & Motion Checks
 
-- All menu photos are served locally from `/images/menu/*.webp` (`800×600`, `< 100 KB`), lazy-loaded only when near the viewport (`IntersectionObserver` + `loading="lazy"`), and locked to a 4:3 frame (`FoodImage`) to avoid layout shift.
-- Light CSS animations across Student, Staff, and Admin views honour `prefers-reduced-motion: reduce`.
-- Run `npm run lint` and `npm run build` plus the verification checks in `TESTING.md` before submitting or presenting the prototype.
+- All bundled menu photos are served locally from `/images/menu/*.webp` (`800×600`, `< 100 KB`, zero hotlinking), documented in `CREDITS.md` (with placeholder items tracked in `MISSING_IMAGES.md`).
+- `FoodImage` enforces a fixed `4:3` frame (`width="800"`, `height="600"`) to prevent layout shift, uses `IntersectionObserver` (`200px` margin) + `loading="lazy"` so menus stay responsive on slow networks, and sets bilingual `alt` text from the dish name (`name_en` / `name_hi`).
+- Light CSS animations across Student, Staff, and Admin views (`150–400 ms`) are completely disabled when `prefers-reduced-motion: reduce` is active.
+- Run `npm run lint` and `npm run build`, and follow `TESTING.md` for image, slow-network, and animation checks.
 
 ## Prototype Demo Accounts
 

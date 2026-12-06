@@ -121,7 +121,7 @@ export function StudentMenuTab({
               <button
                 type="button"
                 onClick={() => onAddItem(spotlightItem)}
-                className="min-h-[38px] px-3 py-1.5 rounded-full bg-white text-[#17378C] hover:bg-[#FAF7F0] text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors"
+                className="min-h-[38px] px-3 py-1.5 rounded-full bg-white text-[#17378C] hover:bg-[#FAF7F0] active:scale-95 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-[transform,background-color] duration-150 ease-out"
               >
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{t('addButton')}</span>
@@ -364,7 +364,7 @@ export function StudentMenuTab({
                             <button
                               type="button"
                               onClick={() => onAddItem(item)}
-                              className="w-full min-h-[44px] px-4 py-2 rounded-full bg-[#17378C] hover:bg-[#10286B] active:scale-[0.98] text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-[transform,background-color] duration-150 ease-out whitespace-nowrap cursor-pointer"
+                              className="w-full min-h-[44px] px-4 py-2 rounded-full bg-[#17378C] hover:bg-[#10286B] active:scale-95 text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-[transform,background-color] duration-150 ease-out whitespace-nowrap cursor-pointer"
                             >
                               <Plus className="w-4 h-4" aria-hidden="true" />
                               <span>{t('addButton')}</span>

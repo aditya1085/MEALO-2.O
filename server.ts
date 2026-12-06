@@ -4,6 +4,7 @@
 import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { initializeDatabase } from './db/database.ts';
 import { seedDatabase } from './db/seed.ts';
@@ -20,6 +21,7 @@ async function startServer(): Promise<void> {
   seedDatabase();
 
   const app = express();
+  const httpServer = http.createServer(app);
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '256kb' }));
 
@@ -49,6 +51,8 @@ async function startServer(): Promise<void> {
     res.status(404).json({ error: 'not_found' });
   });
 
+  let viteClose: (() => Promise<void>) | null = null;
+
   if (isProduction) {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
@@ -58,9 +62,13 @@ async function startServer(): Promise<void> {
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ...(process.env.DISABLE_HMR === 'true' ? {} : { hmr: { server: httpServer } }),
+      },
       appType: 'spa',
     });
+    viteClose = () => vite.close();
     app.use(vite.middlewares);
 
     // Fallback to index.html for SPA routes like /student, /staff, /admin.
@@ -76,7 +84,18 @@ async function startServer(): Promise<void> {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const shutdown = () => {
+    httpServer.close(async () => {
+      if (viteClose) {
+        await viteClose().catch(() => {});
+      }
+      process.exit(0);
+    });
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`MEALO server running at http://localhost:${PORT}`);
   });
 }

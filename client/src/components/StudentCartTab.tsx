@@ -53,14 +53,14 @@ export function StudentCartTab({
                 cy="16"
                 r="13"
                 fill="none"
-                stroke="#17378C"
+                stroke="#1B6B4A"
                 strokeWidth="2.2"
                 className="mealo-check-circle"
               />
               <path
                 d="M9.5 16.5 L14 21 L22.5 11.5"
                 fill="none"
-                stroke="#17378C"
+                stroke="#1B6B4A"
                 strokeWidth="2.5"
                 strokeLinecap="round"
                 strokeLinejoin="round"

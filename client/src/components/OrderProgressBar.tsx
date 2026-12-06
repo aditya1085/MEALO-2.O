@@ -89,7 +89,7 @@ export function OrderProgressBar({ status }: { status: OrderStatus }) {
               >
                 <div
                   key={isCurrent ? `fill-${step.key}-${status}` : `bar-${step.key}`}
-                  className={`h-full w-full origin-left transition-[transform,background-color] duration-200 ease-out ${
+                  className={`h-full w-full origin-left transition-[transform,background-color] duration-300 ease-out ${
                     isCurrent
                       ? `${getActiveFillColor(status)} mealo-step-fill-enter scale-x-100`
                       : isCompleted
@@ -100,7 +100,9 @@ export function OrderProgressBar({ status }: { status: OrderStatus }) {
               </div>
               <div className="mt-2 flex items-center justify-center gap-1 min-w-0">
                 <span
-                  className={`inline-flex items-center justify-center w-5 h-5 rounded-full border text-[11px] font-bold shrink-0 transition-colors duration-200 ${markerClasses}`}
+                  className={`inline-flex items-center justify-center w-5 h-5 rounded-full border text-[11px] font-bold shrink-0 transition-colors duration-300 ${markerClasses} ${
+                    isCurrent ? 'mealo-gold-glow' : ''
+                  }`}
                 >
                   {isCompleted ? <Check className="w-3 h-3" aria-hidden="true" /> : index + 1}
                 </span>

@@ -7,7 +7,7 @@ Complete guide to the folders and source files in the MEALO prototype.
 - `server.ts` — Main Express server (port `3000`), serving `/images/menu/*` static WebP files, `/api/*` routes, and Vite/dist SPA fallback.
 - `package.json` — Scripts (`dev`, `build`, `start`, `lint`) and runtime/dev dependencies.
 - `vite.config.ts` — Vite + React + Tailwind configuration.
-- `index.html` — HTML entry loading Noto Sans and Noto Sans Devanagari fonts.
+- `index.html` — HTML entry loading Caveat, Plus Jakarta Sans, and Noto Sans Devanagari fonts.
 - `README.md` — Setup, run steps, and prototype demo credentials.
 - `FILES.md` — This file directory map.
 - `TESTING.md` — End-to-end QA checklist covering roles, images, slow network behavior, and animations.
@@ -53,9 +53,10 @@ Complete guide to the folders and source files in the MEALO prototype.
 
 ### Components (`client/src/components/`)
 
-- `client/src/components/AppShell.tsx` — Shared top header, desktop sidebar/nav, mobile bottom navigation, and cart bump badge container.
+- `client/src/components/AppShell.tsx` — Shared top header, desktop sidebar/nav, mobile floating tap bar, and cart bump badge container.
+- `client/src/components/CafeDoodles.tsx` — Hand-drawn cobalt line-art SVG illustrations for the login poster and missing-photo dish placeholders.
 - `client/src/components/LanguageSwitch.tsx` — `English | हिन्दी` switcher rendered on every screen.
-- `client/src/components/FoodImage.tsx` — Reusable 4:3 dish photo component (`width=800`, `height=600`, `IntersectionObserver` viewport-near lazy loading, cream skeleton, dimmed sold-out overlay, and missing-photo fallback).
+- `client/src/components/FoodImage.tsx` — Reusable 4:3 dish photo component (`width=800`, `height=600`, `IntersectionObserver` viewport-near lazy loading, warm cream skeleton, dimmed sold-out overlay, and missing-photo fallback).
 - `client/src/components/OrderProgressBar.tsx` — 4-step progress bar with 300 ms fill animation and active gold glow.
 - `client/src/components/StudentMenuTab.tsx` — Student menu 2-column mobile grid, category filter bar, search, staggered first-8 card entrance, and 150 ms Add button press.
 - `client/src/components/StudentCartTab.tsx` — Cart with thumbnails, live total, quantity cross-fade, Pay at pickup summary, and self-drawing SVG checkmark on confirmation.
@@ -70,4 +71,4 @@ Complete guide to the folders and source files in the MEALO prototype.
 
 ## Public Assets (`public/images/menu/`)
 
-- `masala-dosa.webp`, `veg-thali.webp`, `samosa.webp`, `chai.webp`, `poha.webp`, `chole-bhature.webp`.
+- `aloo-paratha.webp`, `chai.webp`, `chole-bhature.webp`, `cold-coffee.webp`, `idli-sambar.webp`, `masala-dosa.webp`, `paneer-roll.webp`, `poha.webp`, `rajma-chawal.webp`, `samosa.webp`, `vada-pav.webp`, `veg-thali.webp`.

@@ -1,21 +1,28 @@
-// Staff walk-in counter order page: pick items, optionally attach Campus ID / Email / WhatsApp for digital bill, and save walk-in order.
+// Staff walk-in counter order page: pick items, optionally attach Campus ID / Email for digital bill, and save walk-in order.
 
 import { AlertCircle, CheckCircle2, ClipboardCheck, Minus, Plus, PlusSquare } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useLanguage } from '../context/LanguageContext';
-import { normalizeWhatsappNumber } from '../lib/firestoreApi';
-import type { MenuItem, OrderNotificationDelivery, OrderRecord } from '../lib/types';
+import type {
+  MenuItem,
+  MerchantSettlementAccount,
+  OrderNotificationDelivery,
+  OrderRecord,
+  PaymentMethod,
+} from '../lib/types';
 import { DigitalBillPanel } from './DigitalBillPanel';
 
 export interface WalkInCustomerDetails {
   customerName?: string;
   campusId?: string;
   notifyEmail?: string;
-  notifyWhatsapp?: string;
+  paymentMethod: PaymentMethod;
+  markPaidImmediately: boolean;
 }
 
 interface StaffWalkInTabProps {
   items: MenuItem[];
+  merchant?: MerchantSettlementAccount | null;
   isSaving: boolean;
   errorMessage: string | null;
   savedOrder: OrderRecord | null;
@@ -31,8 +38,23 @@ interface StaffWalkInTabProps {
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const CAMPUS_ID_RE = /^[A-Z0-9_-]{4,32}$/;
 
+const WALKIN_PAYMENT_METHODS: Array<{
+  id: PaymentMethod;
+  labelKey:
+    | 'paymentMethodCashCounter'
+    | 'paymentMethodUpi'
+    | 'paymentMethodCard'
+    | 'paymentMethodWallet';
+}> = [
+  { id: 'cash_counter', labelKey: 'paymentMethodCashCounter' },
+  { id: 'upi', labelKey: 'paymentMethodUpi' },
+  { id: 'card', labelKey: 'paymentMethodCard' },
+  { id: 'campus_wallet', labelKey: 'paymentMethodWallet' },
+];
+
 export function StaffWalkInTab({
   items,
+  merchant,
   isSaving,
   errorMessage,
   savedOrder,
@@ -46,7 +68,8 @@ export function StaffWalkInTab({
   const [customerName, setCustomerName] = useState('');
   const [campusId, setCampusId] = useState('');
   const [notifyEmail, setNotifyEmail] = useState('');
-  const [notifyWhatsapp, setNotifyWhatsapp] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash_counter');
+  const [markPaidImmediately, setMarkPaidImmediately] = useState(true);
   const [validationError, setValidationError] = useState<string | null>(null);
 
   function changeQty(itemId: string, delta: number) {
@@ -77,7 +100,6 @@ export function StaffWalkInTab({
     setValidationError(null);
     const trimmedCampus = campusId.trim().toUpperCase();
     const trimmedEmail = notifyEmail.trim().toLowerCase();
-    const normalizedWa = normalizeWhatsappNumber(notifyWhatsapp);
 
     if (trimmedCampus && !CAMPUS_ID_RE.test(trimmedCampus)) {
       setValidationError(t('errorInvalidCampusId'));
@@ -87,34 +109,39 @@ export function StaffWalkInTab({
       setValidationError(t('errorInvalidEmail'));
       return;
     }
-    if (notifyWhatsapp.trim() && (normalizedWa === null || normalizedWa === '')) {
-      setValidationError(t('errorInvalidWhatsapp'));
-      return;
-    }
 
     const ok = await onSaveWalkInOrder(quantities, {
       customerName: customerName.trim() || 'Walk-in',
       campusId: trimmedCampus,
       notifyEmail: trimmedEmail,
-      notifyWhatsapp: normalizedWa ?? '',
+      paymentMethod,
+      markPaidImmediately,
     });
     if (ok) {
       setQuantities({});
       setCustomerName('');
       setCampusId('');
       setNotifyEmail('');
-      setNotifyWhatsapp('');
+      setPaymentMethod('cash_counter');
+      setMarkPaidImmediately(true);
     }
   }
 
   if (savedOrder) {
+    const isUnpaid = savedOrder.status === 'pending_payment' || savedOrder.payment_status === 'pending';
     return (
       <div className="space-y-5">
         <section className="bg-white border border-[#E4DDD0] rounded-3xl p-6 sm:p-8 space-y-5">
           <div className="flex items-start gap-3">
-            <CheckCircle2 className="w-7 h-7 text-[#17378C] shrink-0 mt-0.5" aria-hidden="true" />
+            {isUnpaid ? (
+              <AlertCircle className="w-7 h-7 text-[#B77911] shrink-0 mt-0.5" aria-hidden="true" />
+            ) : (
+              <CheckCircle2 className="w-7 h-7 text-[#17378C] shrink-0 mt-0.5" aria-hidden="true" />
+            )}
             <div>
-              <h1 className="text-2xl font-bold text-[#17378C]">{t('staffWalkInSavedTitle')}</h1>
+              <h1 className={`text-2xl font-bold ${isUnpaid ? 'text-[#8C5808]' : 'text-[#17378C]'}`}>
+                {isUnpaid ? t('paymentPendingTitle') : t('staffWalkInSavedTitle')}
+              </h1>
               <p className="text-sm text-[#5A6275] mt-1">
                 {t('orderTypeWalkIn')} · #{savedOrder.order_number}
               </p>
@@ -132,7 +159,7 @@ export function StaffWalkInTab({
             </div>
           </div>
 
-          <DigitalBillPanel order={savedOrder} delivery={savedDelivery} />
+          <DigitalBillPanel order={savedOrder} delivery={savedDelivery} merchant={merchant} />
 
           <div className="flex flex-col sm:flex-row gap-3">
             <button
@@ -274,14 +301,6 @@ export function StaffWalkInTab({
               className="w-full min-h-[40px] px-3 py-1.5 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B] placeholder:text-[#5A6275]/60 focus:outline-none focus:bg-white focus:border-[#17378C] uppercase tabular-nums"
             />
             <input
-              type="tel"
-              value={notifyWhatsapp}
-              onChange={(e) => setNotifyWhatsapp(e.target.value)}
-              placeholder={t('whatsappPlaceholder')}
-              aria-label={t('whatsappLabel')}
-              className="w-full min-h-[40px] px-3 py-1.5 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B] placeholder:text-[#5A6275]/60 focus:outline-none focus:bg-white focus:border-[#17378C] tabular-nums"
-            />
-            <input
               type="email"
               value={notifyEmail}
               onChange={(e) => setNotifyEmail(e.target.value)}
@@ -289,6 +308,57 @@ export function StaffWalkInTab({
               aria-label={t('emailLabel')}
               className="w-full min-h-[40px] px-3 py-1.5 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B] placeholder:text-[#5A6275]/60 focus:outline-none focus:bg-white focus:border-[#17378C]"
             />
+          </div>
+
+          <div className="space-y-2.5 border-b border-[#E4DDD0] pb-4">
+            <p className="text-xs font-bold text-[#17378C]">{t('walkInPaymentHeading')}</p>
+            <div className="grid grid-cols-2 gap-2">
+              {WALKIN_PAYMENT_METHODS.map((option) => {
+                const selected = paymentMethod === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => setPaymentMethod(option.id)}
+                    aria-pressed={selected}
+                    className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                      selected
+                        ? 'border-[#17378C] bg-[#E9EFFB] text-[#17378C]'
+                        : 'border-[#E4DDD0] bg-[#FAF7F0] text-[#5A6275] hover:border-[#17378C]/40'
+                    }`}
+                  >
+                    {t(option.labelKey)}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="space-y-1.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setMarkPaidImmediately(true)}
+                aria-pressed={markPaidImmediately}
+                className={`w-full text-left px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                  markPaidImmediately
+                    ? 'border-[#1B6B4A] bg-[#DCF0E6]/60 text-[#1B6B4A]'
+                    : 'border-[#E4DDD0] bg-[#FAF7F0] text-[#5A6275]'
+                }`}
+              >
+                {t('walkInMarkPaidNow')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMarkPaidImmediately(false)}
+                aria-pressed={!markPaidImmediately}
+                className={`w-full text-left px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                  !markPaidImmediately
+                    ? 'border-[#B77911] bg-[#E5A11E]/15 text-[#8C5808]'
+                    : 'border-[#E4DDD0] bg-[#FAF7F0] text-[#5A6275]'
+                }`}
+              >
+                {t('walkInKeepPending')}
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center justify-between">

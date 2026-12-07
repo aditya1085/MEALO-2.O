@@ -1,6 +1,14 @@
-// Coordinates Student tabs (Menu, Cart, My Orders), live cart state, Campus ID & WhatsApp prompt, and real-time Firestore orders + notifications.
+// Coordinates Student tabs (Menu, Cart, My Orders), Direct UPI QR checkout flow, Campus ID prompt, and real-time Firestore orders.
 
-import { Bell, CheckCircle2, ClipboardList, IdCard, ShoppingBag, UtensilsCrossed, X } from 'lucide-react';
+import {
+  Bell,
+  CheckCircle2,
+  ClipboardList,
+  IdCard,
+  ShoppingBag,
+  UtensilsCrossed,
+  X,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { AppShell, type NavItem } from '../components/AppShell';
 import { StudentCartTab } from '../components/StudentCartTab';
@@ -10,18 +18,23 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import {
   cancelOrder,
+  cancelPendingOrder,
+  commitConfirmedUpiOrder,
+  fetchMyPendingOrders,
+  isPendingServerOrder,
   listMenuItems,
-  normalizeWhatsappNumber,
-  placeOrderAtomic,
+  placeOrderPendingPayment,
   subscribeStudentOrders,
   triggerOrderNotification,
 } from '../lib/firestoreApi';
+import { confirmDirectUpiPayment, fetchPaymentConfig } from '../lib/paymentClient';
 import type {
   CartLine,
   MenuItem,
   OrderNotificationDelivery,
   OrderRecord,
   OrderStatus,
+  PaymentConfig,
 } from '../lib/types';
 
 const GUIDE_DISMISSED_KEY = 'mealo_how_it_works_dismissed';
@@ -29,6 +42,9 @@ const CAMPUS_ID_RE = /^[A-Z0-9_-]{4,32}$/;
 
 interface StudentHomeProps {
   onLogout: () => void;
+  initialTab?: 'menu' | 'cart' | 'orders';
+  trackedOrderNumber?: string | null;
+  onClearTrackedOrder?: () => void;
 }
 
 interface LiveStatusAlert {
@@ -37,11 +53,22 @@ interface LiveStatusAlert {
   status: OrderStatus;
 }
 
-export function StudentHome({ onLogout }: StudentHomeProps) {
+export function StudentHome({
+  onLogout,
+  initialTab,
+  trackedOrderNumber = null,
+  onClearTrackedOrder,
+}: StudentHomeProps) {
   const { user, getIdToken, updateContactDetails } = useAuth();
   const { language, t } = useLanguage();
 
-  const [activeTab, setActiveTab] = useState<'menu' | 'cart' | 'orders'>('menu');
+  const [activeTab, setActiveTab] = useState<'menu' | 'cart' | 'orders'>(() => initialTab ?? 'menu');
+
+  useEffect(() => {
+    if (initialTab === 'orders' || trackedOrderNumber) {
+      setActiveTab('orders');
+    }
+  }, [initialTab, trackedOrderNumber]);
   const [showGuide, setShowGuide] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(GUIDE_DISMISSED_KEY) !== '1';
@@ -51,9 +78,10 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
   });
 
   const [campusIdInput, setCampusIdInput] = useState('');
-  const [whatsappInput, setWhatsappInput] = useState('');
   const [contactError, setContactError] = useState<string | null>(null);
   const [isSavingContact, setIsSavingContact] = useState(false);
+
+  const [paymentConfig, setPaymentConfig] = useState<PaymentConfig | null>(null);
 
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [isMenuLoading, setIsMenuLoading] = useState(true);
@@ -63,11 +91,14 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
   const [cartBumpTick, setCartBumpTick] = useState(0);
   const [animateCards, setAnimateCards] = useState(true);
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
+  const [confirmingOrderId, setConfirmingOrderId] = useState<string | null>(null);
   const [cartError, setCartError] = useState<string | null>(null);
-  const [confirmedOrder, setConfirmedOrder] = useState<OrderRecord | null>(null);
-  const [confirmedDelivery, setConfirmedDelivery] = useState<OrderNotificationDelivery | null>(null);
+  const [activeCheckoutOrder, setActiveCheckoutOrder] = useState<OrderRecord | null>(null);
+  const [activeCheckoutDelivery, setActiveCheckoutDelivery] =
+    useState<OrderNotificationDelivery | null>(null);
 
-  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [firestoreOrders, setFirestoreOrders] = useState<OrderRecord[]>([]);
+  const [pendingOrders, setPendingOrders] = useState<OrderRecord[]>([]);
   const [isOrdersLoading, setIsOrdersLoading] = useState(true);
   const [ordersError, setOrdersError] = useState<string | null>(null);
   const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
@@ -93,9 +124,19 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
     }
   }, [user, t]);
 
+  const loadPaymentConfig = useCallback(async () => {
+    if (!user) return;
+    const token = await getIdToken();
+    const cfg = await fetchPaymentConfig(token);
+    if (cfg) {
+      setPaymentConfig(cfg);
+    }
+  }, [user, getIdToken]);
+
   useEffect(() => {
     void loadMenu();
-  }, [loadMenu]);
+    void loadPaymentConfig();
+  }, [loadMenu, loadPaymentConfig]);
 
   // Live Firestore order listener for this student's orders + instant status transition notifications.
   useEffect(() => {
@@ -114,7 +155,11 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
                 status: order.status,
               });
 
-              if (typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'granted') {
+              if (
+                typeof window !== 'undefined' &&
+                'Notification' in window &&
+                window.Notification.permission === 'granted'
+              ) {
                 const statusTitle =
                   order.status === 'ready'
                     ? t('notifOrderReadyTitle')
@@ -122,7 +167,9 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
                       ? t('notifOrderCollectedTitle')
                       : order.status === 'preparing'
                         ? t('notifOrderPreparingTitle')
-                        : t('notifOrderCancelledTitle');
+                        : order.status === 'received'
+                          ? t('paymentConfirmedSuccessNotice')
+                          : t('notifOrderCancelledTitle');
                 try {
                   new window.Notification(`MEALO #${order.order_number}`, {
                     body: statusTitle,
@@ -144,7 +191,14 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
         prevStatusesRef.current = nextMap;
         hasLoadedOrdersRef.current = true;
 
-        setOrders(liveOrders);
+        setFirestoreOrders(liveOrders);
+        setActiveCheckoutOrder((prev) => {
+          if (!prev) return prev;
+          const updated = liveOrders.find(
+            (o) => o.id === prev.id || o.order_number === prev.order_number
+          );
+          return updated ?? prev;
+        });
         setOrdersError(null);
         setIsOrdersLoading(false);
       },
@@ -155,6 +209,49 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
     );
     return unsubscribe;
   }, [user, ordersRefreshKey, t]);
+
+  const loadPendingOrders = useCallback(async () => {
+    if (!user) return;
+    const token = await getIdToken();
+    const list = await fetchMyPendingOrders(token);
+    setPendingOrders(list);
+    setActiveCheckoutOrder((prev) => {
+      if (!prev) return prev;
+      const matched = list.find((o) => o.id === prev.id);
+      if (matched && matched.status !== prev.status) {
+        return matched;
+      }
+      return prev;
+    });
+  }, [user, getIdToken]);
+
+  useEffect(() => {
+    void loadPendingOrders();
+  }, [loadPendingOrders, ordersRefreshKey]);
+
+  const hasUnpaidPending = useMemo(
+    () =>
+      pendingOrders.some((o) => o.status === 'pending_payment') ||
+      activeCheckoutOrder?.status === 'pending_payment',
+    [pendingOrders, activeCheckoutOrder]
+  );
+
+  // Poll pending-payment status every 6s while an unpaid order is active (e.g. awaiting counter cash confirmation).
+  useEffect(() => {
+    if (!user || !hasUnpaidPending) return;
+    const timer = window.setInterval(() => {
+      void loadPendingOrders();
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [user, hasUnpaidPending, loadPendingOrders]);
+
+  const orders = useMemo<OrderRecord[]>(() => {
+    const confirmedNumbers = new Set(firestoreOrders.map((o) => o.order_number));
+    const uniquePending = pendingOrders.filter((o) => !confirmedNumbers.has(o.order_number));
+    return [...uniquePending, ...firestoreOrders].sort(
+      (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)
+    );
+  }, [firestoreOrders, pendingOrders]);
 
   // Play staggered entrance only once on the initial menu load.
   useEffect(() => {
@@ -189,34 +286,16 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
     if (!user) return;
     setContactError(null);
 
-    const needsCampus = !user.campus_id;
-    const needsWhatsapp = !user.whatsapp_number;
-
-    const updates: { campusId?: string; whatsappNumber?: string } = {};
-
-    if (needsCampus || campusIdInput.trim().length > 0) {
-      const normalizedCampus = campusIdInput.trim().toUpperCase();
-      if (!CAMPUS_ID_RE.test(normalizedCampus)) {
-        setContactError(t('errorInvalidCampusId'));
-        return;
-      }
-      updates.campusId = normalizedCampus;
-    }
-
-    if (needsWhatsapp || whatsappInput.trim().length > 0) {
-      const normalizedWhatsapp = normalizeWhatsappNumber(whatsappInput);
-      if (normalizedWhatsapp === null || normalizedWhatsapp === '') {
-        setContactError(t('errorInvalidWhatsapp'));
-        return;
-      }
-      updates.whatsappNumber = normalizedWhatsapp;
+    const normalizedCampus = campusIdInput.trim().toUpperCase();
+    if (!CAMPUS_ID_RE.test(normalizedCampus)) {
+      setContactError(t('errorInvalidCampusId'));
+      return;
     }
 
     setIsSavingContact(true);
     try {
-      await updateContactDetails(updates);
+      await updateContactDetails({ campusId: normalizedCampus });
       setCampusIdInput('');
-      setWhatsappInput('');
     } catch {
       setContactError(t('errorGeneric'));
     } finally {
@@ -226,8 +305,8 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
 
   function handleAddItem(item: MenuItem) {
     if (item.is_available === 0) return;
-    setConfirmedOrder(null);
-    setConfirmedDelivery(null);
+    setActiveCheckoutOrder(null);
+    setActiveCheckoutDelivery(null);
     setCartError(null);
     setCartBumpTick((prev) => prev + 1);
     setCartQuantities((prev) => ({
@@ -283,20 +362,98 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
     [cartLines]
   );
 
-  async function handlePlaceOrder() {
-    if (!user || cartLines.length === 0) return;
-    setIsPlacingOrder(true);
+  function mapUpiError(err: unknown): string {
+    const code = err instanceof Error ? err.message : '';
+    if (code === 'invalid_upi_utr') return t('errorInvalidUpiUtr');
+    if (code === 'utr_already_used') return t('errorUtrAlreadyUsed');
+    if (code === 'merchant_upi_not_configured') return t('upiNotConfiguredNotice');
+    if (code === 'order_not_pending') return t('errorGeneric');
+    return t('errorGeneric');
+  }
+
+  // Direct UPI confirmation flow:
+  // 1) Student scans the exact-amount UPI QR in GPay/PhonePe/Paytm and enters their UPI UTR/Transaction ID.
+  // 2) Server validates order ownership, checks UTR uniqueness, records transaction, and marks pending order paid.
+  // 3) Client commits the confirmed order to Firestore kitchen queue and links the confirmed ID.
+  async function handleConfirmUpiPayment(pendingOrder: OrderRecord, utr: string) {
+    if (!user) return;
+    setConfirmingOrderId(pendingOrder.id);
     setCartError(null);
-    setConfirmedDelivery(null);
+    setOrdersError(null);
 
     try {
-      const result = await placeOrderAtomic({
-        userId: user.uid,
+      const idToken = await getIdToken();
+      if (!idToken) {
+        throw new Error('missing_token');
+      }
+
+      const confirmed = await confirmDirectUpiPayment({
+        idToken,
+        pendingOrderId: pendingOrder.id,
+        utr,
+        language,
+      });
+
+      const committed = await commitConfirmedUpiOrder({
+        idToken,
+        actorUid: user.uid,
+        pendingOrder,
+        paymentRef: confirmed.paymentRef,
+      });
+
+      if (!committed.ok) {
+        const names = committed.unavailableItems
+          .map((item) => (language === 'hi' ? item.name_hi : item.name_en))
+          .join(', ');
+        const msg = `${t('errorItemsUnavailable')} ${names}`;
+        setCartError(msg);
+        setOrdersError(msg);
+        await loadMenu();
+        return;
+      }
+
+      setPendingOrders((prev) => prev.filter((o) => o.id !== pendingOrder.id));
+      setActiveCheckoutOrder((prev) =>
+        prev && (prev.id === pendingOrder.id || prev.order_number === pendingOrder.order_number)
+          ? committed.order
+          : prev
+      );
+      setActiveCheckoutDelivery(confirmed.delivery);
+      setLiveAlert({
+        orderId: committed.order.id,
+        orderNumber: committed.order.order_number,
+        status: 'received',
+      });
+    } catch (err) {
+      const msg = mapUpiError(err);
+      setCartError(msg);
+      setOrdersError(msg);
+    } finally {
+      setConfirmingOrderId(null);
+    }
+  }
+
+  async function handlePlaceOrder(params: { paymentMethod: 'upi' | 'cash_counter' }) {
+    if (!user || cartLines.length === 0) return;
+    setCartError(null);
+    setIsPlacingOrder(true);
+    setActiveCheckoutDelivery(null);
+
+    try {
+      const idToken = await getIdToken();
+      if (!idToken) {
+        setCartError(t('errorGeneric'));
+        return;
+      }
+
+      const result = await placeOrderPendingPayment({
+        idToken,
         customerName: user.name,
         campusId: user.campus_id,
         notifyEmail: user.email,
-        notifyWhatsapp: user.whatsapp_number,
         orderType: 'online',
+        paymentMethod: params.paymentMethod,
+        language,
         items: cartLines.map((line) => ({
           itemId: line.item.id,
           quantity: line.quantity,
@@ -312,23 +469,10 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
         return;
       }
 
-      setConfirmedOrder(result.order);
+      setActiveCheckoutOrder(result.order);
+      setActiveCheckoutDelivery(result.delivery);
+      setPendingOrders((prev) => [result.order, ...prev.filter((o) => o.id !== result.order.id)]);
       setCartQuantities({});
-
-      void getIdToken().then(async (idToken) => {
-        const delivery = await triggerOrderNotification({
-          idToken,
-          order: result.order,
-          event: 'received',
-          language,
-          fallbackEmail: user.email,
-          fallbackWhatsapp: user.whatsapp_number,
-          fallbackCampusId: user.campus_id,
-        });
-        if (delivery) {
-          setConfirmedDelivery(delivery);
-        }
-      });
     } catch {
       setCartError(t('errorGeneric'));
     } finally {
@@ -342,6 +486,18 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
     setOrdersError(null);
     const targetOrder = orders.find((o) => o.id === orderId);
     try {
+      if (isPendingServerOrder(orderId)) {
+        const idToken = await getIdToken();
+        if (!idToken) throw new Error('missing_token');
+        await cancelPendingOrder(orderId, idToken, language);
+        setPendingOrders((prev) => prev.filter((o) => o.id !== orderId));
+        if (activeCheckoutOrder?.id === orderId) {
+          setActiveCheckoutOrder(null);
+          setActiveCheckoutDelivery(null);
+        }
+        return;
+      }
+
       await cancelOrder(orderId);
       if (targetOrder) {
         void getIdToken().then((idToken) =>
@@ -351,7 +507,6 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
             event: 'cancelled',
             language,
             fallbackEmail: user.email,
-            fallbackWhatsapp: user.whatsapp_number,
             fallbackCampusId: user.campus_id,
           })
         );
@@ -366,20 +521,30 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
   const cartLabel = totalCartCount > 0 ? `${t('navCart')} (${totalCartCount})` : t('navCart');
 
   const navItems: NavItem[] = [
-    { id: 'menu', label: t('navMenu'), icon: <UtensilsCrossed className="w-5 h-5" aria-hidden="true" /> },
+    {
+      id: 'menu',
+      label: t('navMenu'),
+      icon: <UtensilsCrossed className="w-5 h-5" aria-hidden="true" />,
+    },
     {
       id: 'cart',
       label: cartLabel,
       icon: <ShoppingBag className="w-5 h-5" aria-hidden="true" />,
       bumpKey: cartBumpTick,
     },
-    { id: 'orders', label: t('navMyOrders'), icon: <ClipboardList className="w-5 h-5" aria-hidden="true" /> },
+    {
+      id: 'orders',
+      label: t('navMyOrders'),
+      icon: <ClipboardList className="w-5 h-5" aria-hidden="true" />,
+    },
   ];
 
-  const needsContactPrompt = Boolean(user && (!user.campus_id || !user.whatsapp_number));
+  const needsContactPrompt = Boolean(user && !user.campus_id);
 
   function renderLiveAlertMessage(alert: LiveStatusAlert): string {
     switch (alert.status) {
+      case 'pending_payment':
+        return t('paymentPendingTitle');
       case 'preparing':
         return t('notifOrderPreparingTitle');
       case 'ready':
@@ -389,7 +554,7 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
       case 'cancelled':
         return t('notifOrderCancelledTitle');
       default:
-        return t('notifOrderReceivedTitle');
+        return t('paymentConfirmedSuccessNotice');
     }
   }
 
@@ -399,8 +564,11 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
       activeTab={activeTab}
       onTabChange={(tab) => {
         if (tab !== 'cart') {
-          setConfirmedOrder(null);
-          setConfirmedDelivery(null);
+          setActiveCheckoutOrder(null);
+          setActiveCheckoutDelivery(null);
+        }
+        if (tab !== 'orders') {
+          onClearTrackedOrder?.();
         }
         setActiveTab(tab as 'menu' | 'cart' | 'orders');
       }}
@@ -413,7 +581,9 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
             role="status"
             aria-live="polite"
             className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-              liveAlert.status === 'ready' || liveAlert.status === 'collected'
+              liveAlert.status === 'ready' ||
+              liveAlert.status === 'collected' ||
+              liveAlert.status === 'received'
                 ? 'bg-[#DCF0E6] border-[#1B6B4A]/40 text-[#1B6B4A]'
                 : liveAlert.status === 'cancelled'
                   ? 'bg-[#FDECEC] border-[#C03B2B]/40 text-[#C03B2B]'
@@ -421,7 +591,9 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
             }`}
           >
             <div className="flex items-start gap-2.5">
-              {liveAlert.status === 'collected' || liveAlert.status === 'ready' ? (
+              {liveAlert.status === 'collected' ||
+              liveAlert.status === 'ready' ||
+              liveAlert.status === 'received' ? (
                 <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
               ) : (
                 <Bell className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
@@ -478,26 +650,14 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {!user.campus_id && (
-                <input
-                  type="text"
-                  value={campusIdInput}
-                  onChange={(e) => setCampusIdInput(e.target.value.toUpperCase())}
-                  placeholder={t('campusIdPlaceholder')}
-                  aria-label={t('campusIdLabel')}
-                  className="min-h-[40px] w-36 px-3 py-1.5 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B] placeholder:text-[#5A6275]/60 focus:outline-none focus:bg-white focus:border-[#17378C] uppercase tabular-nums"
-                />
-              )}
-              {!user.whatsapp_number && (
-                <input
-                  type="tel"
-                  value={whatsappInput}
-                  onChange={(e) => setWhatsappInput(e.target.value)}
-                  placeholder={t('whatsappPlaceholder')}
-                  aria-label={t('whatsappLabel')}
-                  className="min-h-[40px] w-44 px-3 py-1.5 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B] placeholder:text-[#5A6275]/60 focus:outline-none focus:bg-white focus:border-[#17378C] tabular-nums"
-                />
-              )}
+              <input
+                type="text"
+                value={campusIdInput}
+                onChange={(e) => setCampusIdInput(e.target.value.toUpperCase())}
+                placeholder={t('campusIdPlaceholder')}
+                aria-label={t('campusIdLabel')}
+                className="min-h-[40px] w-40 px-3 py-1.5 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B] placeholder:text-[#5A6275]/60 focus:outline-none focus:bg-white focus:border-[#17378C] uppercase tabular-nums"
+              />
               <button
                 type="submit"
                 disabled={isSavingContact}
@@ -538,8 +698,8 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
             onAddItem={handleAddItem}
             onChangeQuantity={handleChangeQuantity}
             onGoToCart={() => {
-              setConfirmedOrder(null);
-              setConfirmedDelivery(null);
+              setActiveCheckoutOrder(null);
+              setActiveCheckoutDelivery(null);
               setActiveTab('cart');
             }}
           />
@@ -549,21 +709,26 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
           <StudentCartTab
             cartLines={cartLines}
             totalAmount={totalCartAmount}
+            paymentConfig={paymentConfig}
             isPlacing={isPlacingOrder}
+            isConfirmingUpi={Boolean(
+              activeCheckoutOrder && confirmingOrderId === activeCheckoutOrder.id
+            )}
             errorMessage={cartError}
-            confirmedOrder={confirmedOrder}
-            confirmedDelivery={confirmedDelivery}
+            activeOrder={activeCheckoutOrder}
+            activeDelivery={activeCheckoutDelivery}
             onChangeQuantity={handleChangeQuantity}
             onRemoveItem={handleRemoveItem}
-            onPlaceOrder={() => void handlePlaceOrder()}
+            onPlaceOrder={(payload) => void handlePlaceOrder(payload)}
+            onConfirmUpiPayment={(order, utr) => void handleConfirmUpiPayment(order, utr)}
             onGoToMenu={() => {
-              setConfirmedOrder(null);
-              setConfirmedDelivery(null);
+              setActiveCheckoutOrder(null);
+              setActiveCheckoutDelivery(null);
               setActiveTab('menu');
             }}
             onTrackOrder={() => {
-              setConfirmedOrder(null);
-              setConfirmedDelivery(null);
+              setActiveCheckoutOrder(null);
+              setActiveCheckoutDelivery(null);
               setActiveTab('orders');
             }}
           />
@@ -572,16 +737,25 @@ export function StudentHome({ onLogout }: StudentHomeProps) {
         {activeTab === 'orders' && (
           <StudentOrdersTab
             orders={orders}
+            paymentConfig={paymentConfig}
             isLoading={isOrdersLoading}
             errorMessage={ordersError}
             cancellingId={cancellingOrderId}
-            onRefresh={() => setOrdersRefreshKey((k) => k + 1)}
+            confirmingOrderId={confirmingOrderId}
+            trackedOrderNumber={trackedOrderNumber}
+            onRefresh={() => {
+              setOrdersRefreshKey((k) => k + 1);
+              void loadPaymentConfig();
+            }}
+            onConfirmUpiPayment={(order, utr) => void handleConfirmUpiPayment(order, utr)}
             onCancelOrder={(orderId) => void handleCancelOrder(orderId)}
-            onGoToMenu={() => setActiveTab('menu')}
+            onGoToMenu={() => {
+              onClearTrackedOrder?.();
+              setActiveTab('menu');
+            }}
           />
         )}
       </div>
     </AppShell>
   );
 }
-

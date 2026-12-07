@@ -1,26 +1,44 @@
-// AI-assisted draft - reviewed by team
-// Student order tracking tab: active orders on top with 4-step bar, past orders below, 10s polling, Received-only cancel.
+// Student order tracking tab: unpaid/active orders on top with Exact-Amount Direct UPI QR Scanner & UTR confirmation, past orders below.
 
-import { AlertCircle, RefreshCw, UtensilsCrossed, Wallet, XCircle } from 'lucide-react';
-import { useState } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Banknote,
+  QrCode,
+  RefreshCw,
+  ShieldCheck,
+  UtensilsCrossed,
+  XCircle,
+} from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLanguage } from '../context/LanguageContext';
-import type { OrderRecord, OrderStatus } from '../lib/types';
+import { getPaymentMethodText } from '../lib/firestoreApi';
+import type { OrderRecord, OrderStatus, PaymentConfig } from '../lib/types';
 import { DigitalBillPanel } from './DigitalBillPanel';
 import { FoodImage } from './FoodImage';
 import { OrderProgressBar } from './OrderProgressBar';
+import { PaymentQrDisplay } from './PaymentQrDisplay';
 
 interface StudentOrdersTabProps {
   orders: OrderRecord[];
+  paymentConfig: PaymentConfig | null;
   isLoading: boolean;
   errorMessage: string | null;
   cancellingId: string | null;
+  confirmingOrderId: string | null;
+  trackedOrderNumber?: string | null;
   onRefresh: () => void;
+  onConfirmUpiPayment: (order: OrderRecord, utr: string) => void;
   onCancelOrder: (orderId: string) => void;
   onGoToMenu: () => void;
 }
 
+const UTR_CLEAN_RE = /[^A-Za-z0-9_-]/g;
+
 function getStatusTextClass(status: OrderStatus): string {
   switch (status) {
+    case 'pending_payment':
+      return 'text-[#B77911]';
     case 'received':
       return 'text-[#5A6275]';
     case 'preparing':
@@ -36,6 +54,8 @@ function getStatusTextClass(status: OrderStatus): string {
 
 function getStatusLabelKey(status: OrderStatus) {
   switch (status) {
+    case 'pending_payment':
+      return 'statusPendingPayment' as const;
     case 'received':
       return 'statusReceived' as const;
     case 'preparing':
@@ -50,7 +70,9 @@ function getStatusLabelKey(status: OrderStatus) {
 }
 
 function formatTimestamp(sqliteTimestamp: string, locale: 'en' | 'hi'): string {
-  const iso = sqliteTimestamp.includes('T') ? sqliteTimestamp : `${sqliteTimestamp.replace(' ', 'T')}Z`;
+  const iso = sqliteTimestamp.includes('T')
+    ? sqliteTimestamp
+    : `${sqliteTimestamp.replace(' ', 'T')}Z`;
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {
     return sqliteTimestamp;
@@ -65,39 +87,96 @@ function formatTimestamp(sqliteTimestamp: string, locale: 'en' | 'hi'): string {
 
 export function StudentOrdersTab({
   orders,
+  paymentConfig,
   isLoading,
   errorMessage,
   cancellingId,
+  confirmingOrderId,
+  trackedOrderNumber = null,
   onRefresh,
+  onConfirmUpiPayment,
   onCancelOrder,
   onGoToMenu,
 }: StudentOrdersTabProps) {
   const { language, t } = useLanguage();
   const [confirmingCancelId, setConfirmingCancelId] = useState<string | null>(null);
+  const [utrByOrderId, setUtrByOrderId] = useState<Record<string, string>>({});
+  const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const scrolledOrderRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!trackedOrderNumber) {
+      scrolledOrderRef.current = null;
+      return;
+    }
+    if (scrolledOrderRef.current === trackedOrderNumber) return;
+    const targetEl = cardRefs.current.get(trackedOrderNumber);
+    if (targetEl) {
+      scrolledOrderRef.current = trackedOrderNumber;
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [trackedOrderNumber, orders]);
+
+  const upiReady = Boolean(paymentConfig?.upiReady);
+  const merchant = paymentConfig?.merchant ?? null;
 
   const currentOrders = orders.filter(
-    (o) => o.status === 'received' || o.status === 'preparing' || o.status === 'ready'
+    (o) =>
+      o.status === 'pending_payment' ||
+      o.status === 'received' ||
+      o.status === 'preparing' ||
+      o.status === 'ready'
   );
   const pastOrders = orders.filter((o) => o.status === 'collected' || o.status === 'cancelled');
 
+  function handleInlineUtrSubmit(event: FormEvent<HTMLFormElement>, order: OrderRecord) {
+    event.preventDefault();
+    const cleaned = (utrByOrderId[order.id] ?? '').trim().replace(UTR_CLEAN_RE, '');
+    if (cleaned.length < 6) return;
+    onConfirmUpiPayment(order, cleaned);
+  }
+
   function renderOrderCard(order: OrderRecord, isCurrent: boolean) {
-    const canCancel = order.status === 'received';
-    const isConfirming = confirmingCancelId === order.id;
+    const isPendingPayment = order.status === 'pending_payment';
+    const isTracked = Boolean(trackedOrderNumber && order.order_number === trackedOrderNumber);
+    const canCancel = order.status === 'pending_payment' || order.status === 'received';
+    const isConfirmingCancel = confirmingCancelId === order.id;
     const isCancelling = cancellingId === order.id;
+    const isConfirmingThis = confirmingOrderId === order.id;
+    const orderUtr = (utrByOrderId[order.id] ?? '').trim().replace(UTR_CLEAN_RE, '');
 
     return (
       <article
         key={order.id}
-        className="bg-white border border-[#E4DDD0] rounded-3xl p-5 sm:p-6 space-y-4"
+        ref={(el) => {
+          if (el) {
+            cardRefs.current.set(order.order_number, el);
+          } else {
+            cardRefs.current.delete(order.order_number);
+          }
+        }}
+        className={`rounded-3xl border p-5 sm:p-6 space-y-4 transition-shadow ${
+          isPendingPayment ? 'bg-[#FFFDF8] border-[#E5A11E]' : 'bg-white border-[#E4DDD0]'
+        } ${isTracked ? 'ring-2 ring-[#17378C] shadow-[0_6px_24px_rgba(23,55,140,0.14)]' : ''}`}
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2 text-sm">
-              <span className="font-bold text-base text-[#17378C] tabular-nums">#{order.order_number}</span>
-              <span aria-hidden="true" className="text-[#5A6275]">·</span>
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="font-bold text-base text-[#17378C] tabular-nums">
+                #{order.order_number}
+              </span>
+              <span aria-hidden="true" className="text-[#5A6275]">
+                ·
+              </span>
               <span className={`font-semibold ${getStatusTextClass(order.status)}`}>
                 {t(getStatusLabelKey(order.status))}
               </span>
+              {isPendingPayment && (
+                <span className="inline-flex items-center gap-1 text-xs font-bold text-[#9A630A]">
+                  <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t('orderNotConfirmedBadge')}</span>
+                </span>
+              )}
             </div>
             <p className="text-xs text-[#5A6275] mt-0.5 tabular-nums">
               {t('orderPlacedAt')}: {formatTimestamp(order.created_at, language)}
@@ -105,14 +184,99 @@ export function StudentOrdersTab({
           </div>
           <div className="text-right">
             <p className="text-lg font-bold text-[#17378C] tabular-nums">₹{order.total_amount}</p>
-            <p className="text-xs text-[#5A6275] inline-flex items-center gap-1 justify-end">
-              <Wallet className="w-3 h-3" aria-hidden="true" />
-              <span>{t('payAtPickup')}</span>
+            <p
+              className={`text-xs inline-flex items-center gap-1 justify-end font-medium ${
+                order.payment_status === 'paid' ? 'text-[#1B6B4A]' : 'text-[#B77911]'
+              }`}
+            >
+              {order.payment_method === 'cash_counter' ? (
+                <Banknote className="w-3 h-3" aria-hidden="true" />
+              ) : (
+                <QrCode className="w-3 h-3" aria-hidden="true" />
+              )}
+              <span>
+                {getPaymentMethodText(order.payment_method, language)} ·{' '}
+                {order.payment_status === 'paid'
+                  ? t('paymentStatusPaid')
+                  : t('paymentStatusPending')}
+              </span>
             </p>
           </div>
         </div>
 
         {isCurrent && <OrderProgressBar status={order.status} />}
+
+        {/* Direct UPI QR Scanner & UTR Confirmation for Unpaid Orders */}
+        {isPendingPayment && (
+          <div className="bg-[#FFF9ED] border border-[#E5A11E]/50 rounded-2xl p-4 space-y-4">
+            <p className="text-xs font-semibold text-[#9A630A] leading-relaxed">
+              {order.payment_method === 'cash_counter'
+                ? t('paymentCashCounterPendingHelper').replace('#', `#${order.order_number}`)
+                : t('paymentPendingHelper')}
+            </p>
+
+            {merchant && (merchant.upi_id || merchant.qr_image_path) && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <PaymentQrDisplay
+                  merchant={merchant}
+                  amount={order.total_amount}
+                  orderNumber={order.order_number}
+                  compact
+                />
+
+                {upiReady && (
+                  <form
+                    onSubmit={(e) => handleInlineUtrSubmit(e, order)}
+                    className="bg-white border border-[#E4DDD0] rounded-2xl p-4 space-y-3"
+                  >
+                    <div>
+                      <p className="text-xs font-bold text-[#17378C]">{t('upiConfirmStepTitle')}</p>
+                      <p className="text-[11px] text-[#5A6275] mt-0.5 leading-relaxed">
+                        {t('upiConfirmStepHelper')}
+                      </p>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor={`order-utr-${order.id}`}
+                        className="block text-xs font-bold text-[#1B243B] mb-1"
+                      >
+                        {t('upiUtrInputLabel')}
+                      </label>
+                      <input
+                        id={`order-utr-${order.id}`}
+                        type="text"
+                        required
+                        minLength={6}
+                        maxLength={35}
+                        value={utrByOrderId[order.id] ?? ''}
+                        onChange={(e) =>
+                          setUtrByOrderId((prev) => ({
+                            ...prev,
+                            [order.id]: e.target.value.replace(UTR_CLEAN_RE, ''),
+                          }))
+                        }
+                        placeholder={t('upiUtrPlaceholder')}
+                        className="w-full min-h-[40px] px-3 py-1.5 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B] placeholder:text-[#5A6275]/60 focus:outline-none focus:bg-white focus:border-[#17378C] tabular-nums"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={Boolean(confirmingOrderId) || orderUtr.length < 6}
+                      className="w-full min-h-[42px] px-4 py-2 rounded-full bg-[#1B6B4A] hover:bg-[#15563B] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                      <span>
+                        {isConfirmingThis
+                          ? t('confirmingUpiPayment')
+                          : `${t('confirmUpiPaymentButton')}₹${order.total_amount}`}
+                      </span>
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="border-t border-[#E4DDD0] pt-3.5 space-y-2.5">
           {order.items.map((line) => {
@@ -135,11 +299,11 @@ export function StudentOrdersTab({
           })}
         </div>
 
-        <DigitalBillPanel order={order} compact />
+        <DigitalBillPanel order={order} merchant={merchant} compact />
 
         {canCancel && (
           <div className="border-t border-[#E4DDD0] pt-3.5 flex flex-wrap items-center gap-2">
-            {isConfirming ? (
+            {isConfirmingCancel ? (
               <>
                 <button
                   type="button"

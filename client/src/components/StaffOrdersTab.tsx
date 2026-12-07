@@ -1,14 +1,23 @@
-// AI-assisted draft - reviewed by team
-// Staff live order queue: oldest first, 4 status tabs, large forward-only buttons, >10m amber warning, and new-order highlight.
+// Staff live order queue: Unpaid verification tab, Confirmed New -> Preparing -> Ready -> Done tabs, forward-only actions, and payment confirmation gate.
 
-import { AlertCircle, ArrowRight, CheckCircle2, Clock, MessageCircle, RefreshCw, XCircle } from 'lucide-react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  RefreshCw,
+  ShieldCheck,
+  Wallet,
+  XCircle,
+} from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useLanguage } from '../context/LanguageContext';
-import { buildWhatsappBillUrl } from '../lib/firestoreApi';
+import { getPaymentMethodText } from '../lib/firestoreApi';
 import type { OrderRecord, OrderStatus } from '../lib/types';
 import { FoodImage } from './FoodImage';
 
-type QueueTab = 'new' | 'preparing' | 'ready' | 'done';
+type QueueTab = 'unpaid' | 'new' | 'preparing' | 'ready' | 'done';
 
 interface StaffOrdersTabProps {
   orders: OrderRecord[];
@@ -18,6 +27,7 @@ interface StaffOrdersTabProps {
   pulsingNewIds: Set<string>;
   busyOrderId: string | null;
   onRefresh: () => void;
+  onConfirmPayment: (order: OrderRecord) => void;
   onAdvanceOrder: (orderId: string, currentStatus: OrderStatus) => void;
   onCancelOrder: (orderId: string) => void;
 }
@@ -38,6 +48,8 @@ function formatTime(timestamp: string, locale: 'en' | 'hi'): string {
 
 function getStatusColorClass(status: OrderStatus): string {
   switch (status) {
+    case 'pending_payment':
+      return 'text-[#B77911]';
     case 'received':
       return 'text-[#5A6275]';
     case 'preparing':
@@ -53,6 +65,8 @@ function getStatusColorClass(status: OrderStatus): string {
 
 function getStatusLabelKey(status: OrderStatus) {
   switch (status) {
+    case 'pending_payment':
+      return 'statusPendingPayment' as const;
     case 'received':
       return 'statusReceived' as const;
     case 'preparing':
@@ -74,6 +88,7 @@ export function StaffOrdersTab({
   pulsingNewIds,
   busyOrderId,
   onRefresh,
+  onConfirmPayment,
   onAdvanceOrder,
   onCancelOrder,
 }: StaffOrdersTabProps) {
@@ -88,13 +103,16 @@ export function StaffOrdersTab({
   }, []);
 
   const buckets = useMemo(() => {
+    const unpaidOrders: OrderRecord[] = [];
     const newOrders: OrderRecord[] = [];
     const preparingOrders: OrderRecord[] = [];
     const readyOrders: OrderRecord[] = [];
     const doneOrders: OrderRecord[] = [];
 
     for (const order of orders) {
-      if (order.status === 'received') {
+      if (order.status === 'pending_payment') {
+        unpaidOrders.push(order);
+      } else if (order.status === 'received') {
         newOrders.push(order);
       } else if (order.status === 'preparing') {
         preparingOrders.push(order);
@@ -106,10 +124,16 @@ export function StaffOrdersTab({
     }
 
     doneOrders.reverse();
-    return { newOrders, preparingOrders, readyOrders, doneOrders };
+    return { unpaidOrders, newOrders, preparingOrders, readyOrders, doneOrders };
   }, [orders]);
 
-  const queueTabs: Array<{ id: QueueTab; label: string; count: number }> = [
+  const queueTabs: Array<{ id: QueueTab; label: string; count: number; warn?: boolean }> = [
+    {
+      id: 'unpaid',
+      label: t('staffTabUnpaid'),
+      count: buckets.unpaidOrders.length,
+      warn: buckets.unpaidOrders.length > 0,
+    },
     { id: 'new', label: t('staffTabNew'), count: buckets.newOrders.length },
     { id: 'preparing', label: t('staffTabPreparing'), count: buckets.preparingOrders.length },
     { id: 'ready', label: t('staffTabReady'), count: buckets.readyOrders.length },
@@ -117,22 +141,26 @@ export function StaffOrdersTab({
   ];
 
   const visibleOrders =
-    activeQueueTab === 'new'
-      ? buckets.newOrders
-      : activeQueueTab === 'preparing'
-        ? buckets.preparingOrders
-        : activeQueueTab === 'ready'
-          ? buckets.readyOrders
-          : buckets.doneOrders;
+    activeQueueTab === 'unpaid'
+      ? buckets.unpaidOrders
+      : activeQueueTab === 'new'
+        ? buckets.newOrders
+        : activeQueueTab === 'preparing'
+          ? buckets.preparingOrders
+          : activeQueueTab === 'ready'
+            ? buckets.readyOrders
+            : buckets.doneOrders;
 
   const emptyMessage =
-    activeQueueTab === 'new'
-      ? t('staffEmptyNew')
-      : activeQueueTab === 'preparing'
-        ? t('staffEmptyPreparing')
-        : activeQueueTab === 'ready'
-          ? t('staffEmptyReady')
-          : t('staffEmptyDone');
+    activeQueueTab === 'unpaid'
+      ? t('staffEmptyUnpaid')
+      : activeQueueTab === 'new'
+        ? t('staffEmptyNew')
+        : activeQueueTab === 'preparing'
+          ? t('staffEmptyPreparing')
+          : activeQueueTab === 'ready'
+            ? t('staffEmptyReady')
+            : t('staffEmptyDone');
 
   return (
     <div className="space-y-5">
@@ -156,7 +184,7 @@ export function StaffOrdersTab({
       </div>
 
       {/* Status Filter Tabs */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" role="tablist">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2" role="tablist">
         {queueTabs.map((tab) => {
           const active = tab.id === activeQueueTab;
           return (
@@ -169,14 +197,16 @@ export function StaffOrdersTab({
                 setConfirmingCancelId(null);
                 setActiveQueueTab(tab.id);
               }}
-              className={`min-h-[48px] px-3 py-2 rounded-2xl border text-sm font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+              className={`min-h-[48px] px-3 py-2 rounded-2xl border text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
                 active
                   ? 'bg-[#17378C] border-[#17378C] text-white'
-                  : 'bg-white border-[#E4DDD0] text-[#1B243B] hover:bg-[#E9EFFB]'
+                  : tab.warn
+                    ? 'bg-[#FFF9ED] border-[#E5A11E] text-[#9A630A] hover:bg-[#FFF3D6]'
+                    : 'bg-white border-[#E4DDD0] text-[#1B243B] hover:bg-[#E9EFFB]'
               }`}
             >
               <span>{tab.label}</span>
-              <span className={`tabular-nums ${active ? 'text-white/80' : 'text-[#5A6275]'}`}>
+              <span className={`tabular-nums ${active ? 'text-white/80' : 'opacity-80'}`}>
                 ({tab.count})
               </span>
             </button>
@@ -207,9 +237,13 @@ export function StaffOrdersTab({
         <div className="space-y-4">
           {visibleOrders.map((order) => {
             const elapsedMin = Math.max(0, Math.floor((nowMs - parseSqliteUtcMs(order.created_at)) / 60000));
+            const isPendingPayment = order.status === 'pending_payment';
             const isActiveOrder =
-              order.status === 'received' || order.status === 'preparing' || order.status === 'ready';
-            const isWaitingLong = isActiveOrder && elapsedMin > 10;
+              isPendingPayment ||
+              order.status === 'received' ||
+              order.status === 'preparing' ||
+              order.status === 'ready';
+            const isWaitingLong = isActiveOrder && !isPendingPayment && elapsedMin > 10;
             const isNewHighlight = order.status === 'received' && highlightedIds.has(order.id);
             const isPulsingNew = isNewHighlight && pulsingNewIds.has(order.id);
             const isBusy = busyOrderId === order.id;
@@ -237,9 +271,11 @@ export function StaffOrdersTab({
               <article
                 key={order.id}
                 className={`rounded-3xl border p-5 sm:p-6 space-y-4 ${
-                  isNewHighlight
-                    ? 'mealo-order-slide bg-[#FFF9ED] border-[#E5A11E]'
-                    : 'bg-white border-[#E4DDD0]'
+                  isPendingPayment
+                    ? 'bg-[#FFFDF7] border-[#E5A11E]'
+                    : isNewHighlight
+                      ? 'mealo-order-slide bg-[#FFF9ED] border-[#E5A11E]'
+                      : 'bg-white border-[#E4DDD0]'
                 }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -276,9 +312,21 @@ export function StaffOrdersTab({
                           · {t('campusIdLabel')}: <strong className="text-[#17378C]">{order.campus_id}</strong>
                         </span>
                       )}
-                      {order.notify_whatsapp && (
-                        <span>· WhatsApp: {order.notify_whatsapp}</span>
-                      )}
+                    </div>
+
+                    <div
+                      className={`inline-flex items-center gap-1.5 text-xs font-semibold pt-0.5 ${
+                        order.payment_status === 'paid' ? 'text-[#1B6B4A]' : 'text-[#9A630A]'
+                      }`}
+                    >
+                      <Wallet className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        {getPaymentMethodText(order.payment_method, language)} ·{' '}
+                        {order.payment_status === 'paid'
+                          ? t('paymentStatusPaid')
+                          : t('paymentStatusPending')}
+                        {order.payment_ref ? ` (${order.payment_ref})` : ''}
+                      </span>
                     </div>
                   </div>
 
@@ -290,21 +338,15 @@ export function StaffOrdersTab({
                         <span>{t('waitingLongWarning')}</span>
                       </div>
                     )}
-                    {order.notify_whatsapp && (
-                      <div>
-                        <a
-                          href={buildWhatsappBillUrl(order, language)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#1B6B4A] hover:underline"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>{t('sendBillWhatsappButton')}</span>
-                        </a>
-                      </div>
-                    )}
                   </div>
                 </div>
+
+                {isPendingPayment && (
+                  <div className="rounded-2xl bg-[#FFF3D6] border border-[#E5A11E]/50 px-3.5 py-2.5 flex items-center gap-2 text-xs font-semibold text-[#9A630A]">
+                    <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>{t('staffUnpaidWarning')}</span>
+                  </div>
+                )}
 
                 <ul className="border-t border-[#E4DDD0] pt-3.5 space-y-2.5">
                   {order.items.map((line) => {
@@ -323,24 +365,41 @@ export function StaffOrdersTab({
                   })}
                 </ul>
 
-                {isActiveOrder && forwardAction && (
+                {isActiveOrder && (
                   <div className="border-t border-[#E4DDD0] pt-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => {
-                        setConfirmingCancelId(null);
-                        onAdvanceOrder(order.id, order.status);
-                      }}
-                      className={`flex-1 min-h-[52px] px-5 py-3 rounded-full text-base font-bold inline-flex items-center justify-center gap-2 transition-none cursor-pointer disabled:opacity-60 ${forwardAction.buttonClass}`}
-                    >
-                      {order.status === 'ready' ? (
-                        <CheckCircle2 className="w-5 h-5" aria-hidden="true" />
-                      ) : (
-                        <ArrowRight className="w-5 h-5" aria-hidden="true" />
-                      )}
-                      <span>{isBusy ? t('staffUpdating') : forwardAction.label}</span>
-                    </button>
+                    {isPendingPayment ? (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setConfirmingCancelId(null);
+                          onConfirmPayment(order);
+                        }}
+                        className="flex-1 min-h-[52px] px-5 py-3 rounded-full bg-[#1B6B4A] hover:bg-[#15563B] active:bg-[#10422D] text-white text-base font-bold inline-flex items-center justify-center gap-2 transition-none cursor-pointer disabled:opacity-60"
+                      >
+                        <ShieldCheck className="w-5 h-5" aria-hidden="true" />
+                        <span>{isBusy ? t('staffConfirmingPayment') : t('staffConfirmPaymentButton')}</span>
+                      </button>
+                    ) : (
+                      forwardAction && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setConfirmingCancelId(null);
+                            onAdvanceOrder(order.id, order.status);
+                          }}
+                          className={`flex-1 min-h-[52px] px-5 py-3 rounded-full text-base font-bold inline-flex items-center justify-center gap-2 transition-none cursor-pointer disabled:opacity-60 ${forwardAction.buttonClass}`}
+                        >
+                          {order.status === 'ready' ? (
+                            <CheckCircle2 className="w-5 h-5" aria-hidden="true" />
+                          ) : (
+                            <ArrowRight className="w-5 h-5" aria-hidden="true" />
+                          )}
+                          <span>{isBusy ? t('staffUpdating') : forwardAction.label}</span>
+                        </button>
+                      )
+                    )}
 
                     {isConfirmingCancel ? (
                       <div className="flex items-center gap-2">

@@ -24,10 +24,17 @@ interface AdminDashboardTabProps {
 
 const STATUS_ROWS: Array<{
   status: OrderStatus;
-  labelKey: 'statusReceived' | 'statusPreparing' | 'statusReady' | 'statusCollected' | 'statusCancelled';
+  labelKey:
+    | 'statusPendingPayment'
+    | 'statusReceived'
+    | 'statusPreparing'
+    | 'statusReady'
+    | 'statusCollected'
+    | 'statusCancelled';
   barColor: string;
   textColor: string;
 }> = [
+  { status: 'pending_payment', labelKey: 'statusPendingPayment', barColor: 'bg-[#D97706]', textColor: 'text-[#B77911]' },
   { status: 'received', labelKey: 'statusReceived', barColor: 'bg-[#5A6275]', textColor: 'text-[#5A6275]' },
   { status: 'preparing', labelKey: 'statusPreparing', barColor: 'bg-[#E5A11E]', textColor: 'text-[#B77911]' },
   { status: 'ready', labelKey: 'statusReady', barColor: 'bg-[#1B6B4A]', textColor: 'text-[#1B6B4A]' },
@@ -214,7 +221,7 @@ export function AdminDashboardTab({
 
             <section className="lg:col-span-2 bg-white border border-[#E4DDD0] rounded-3xl p-5 sm:p-6">
               <h2 className="text-sm font-bold text-[#17378C] mb-4">{t('cardOrdersByStatus')}</h2>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
                 {STATUS_ROWS.map((item) => (
                   <div key={item.status} className="rounded-2xl p-3 bg-[#FAF7F0]">
                     <div className={`w-full h-1.5 rounded-full mb-2 ${item.barColor}`} />

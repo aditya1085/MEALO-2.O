@@ -6,10 +6,14 @@ import assert from 'node:assert/strict';
 const VALID_ID_RE = /^[a-zA-Z0-9_-]+$/;
 const CAMPUS_ID_RE = /^(|[A-Z0-9_-]{4,32})$/;
 const WHATSAPP_RE = /^(|\+[1-9]\d{7,14})$/;
+const REQUIRED_WHATSAPP_RE = /^\+[1-9]\d{7,14}$/;
 const IMAGE_PATH_RE = /^(|\/images\/menu\/[a-zA-Z0-9._-]+\.webp)$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const PAYMENT_REF_RE = /^[A-Za-z0-9_\- ]*$/;
 
 const BOOTSTRAP_ADMIN_EMAIL = 'adityatripathi240815@acropolis.in';
+const VALID_PAYMENT_METHODS = new Set(['upi', 'card', 'campus_wallet', 'cash_counter']);
+const ONLINE_SELF_CONFIRM_METHODS = new Set(['upi', 'card', 'campus_wallet']);
 
 interface AuthToken {
   uid: string;
@@ -78,6 +82,9 @@ function simulateOrderCreate(
     'notify_whatsapp',
     'order_type',
     'status',
+    'payment_method',
+    'payment_status',
+    'payment_ref',
     'total_amount',
     'order_date',
     'item_count',
@@ -99,23 +106,70 @@ function simulateOrderCreate(
     payload.notify_email.length > 254 ||
     typeof payload.notify_whatsapp !== 'string' ||
     !WHATSAPP_RE.test(payload.notify_whatsapp) ||
+    typeof payload.payment_method !== 'string' ||
+    !VALID_PAYMENT_METHODS.has(payload.payment_method) ||
+    (payload.payment_status !== 'pending' && payload.payment_status !== 'paid') ||
+    typeof payload.payment_ref !== 'string' ||
+    payload.payment_ref.length > 64 ||
+    !PAYMENT_REF_RE.test(payload.payment_ref) ||
     typeof payload.order_date !== 'string' ||
-    !DATE_RE.test(payload.order_date) ||
-    payload.status !== 'received'
+    !DATE_RE.test(payload.order_date)
   ) {
     return 'PERMISSION_DENIED';
   }
   if (
     payload.order_type === 'online' &&
     payload.user_id === auth.uid &&
-    (payload.notify_email === auth.email || payload.notify_email === '')
+    (payload.notify_email === auth.email || payload.notify_email === '') &&
+    REQUIRED_WHATSAPP_RE.test(payload.notify_whatsapp) &&
+    payload.status === 'pending_payment' &&
+    payload.payment_status === 'pending' &&
+    payload.payment_ref === ''
   ) {
     return 'ALLOW';
   }
   if (
     (callerRole === 'staff' || callerRole === 'admin') &&
     payload.order_type === 'walk_in' &&
-    payload.user_id === 'walk_in'
+    payload.user_id === 'walk_in' &&
+    ((payload.status === 'received' &&
+      payload.payment_status === 'paid' &&
+      payload.payment_ref.length >= 4) ||
+      (payload.status === 'pending_payment' &&
+        payload.payment_status === 'pending' &&
+        payload.payment_ref === ''))
+  ) {
+    return 'ALLOW';
+  }
+  return 'PERMISSION_DENIED';
+}
+
+function simulateOrderPaymentConfirm(
+  auth: AuthToken | null,
+  callerRole: 'student' | 'staff' | 'admin',
+  existing: Record<string, unknown>,
+  incoming: Record<string, unknown>
+): 'ALLOW' | 'PERMISSION_DENIED' {
+  if (!auth || !auth.email_verified) return 'PERMISSION_DENIED';
+  if (existing.status !== 'pending_payment') return 'PERMISSION_DENIED';
+  if (
+    incoming.status !== 'received' ||
+    incoming.payment_status !== 'paid' ||
+    typeof incoming.payment_ref !== 'string' ||
+    incoming.payment_ref.length < 4 ||
+    incoming.payment_ref.length > 64 ||
+    typeof incoming.payment_method !== 'string' ||
+    !VALID_PAYMENT_METHODS.has(incoming.payment_method)
+  ) {
+    return 'PERMISSION_DENIED';
+  }
+  if (callerRole === 'staff' || callerRole === 'admin') {
+    return 'ALLOW';
+  }
+  if (
+    existing.user_id === auth.uid &&
+    existing.payment_status === 'pending' &&
+    ONLINE_SELF_CONFIRM_METHODS.has(incoming.payment_method)
   ) {
     return 'ALLOW';
   }
@@ -198,7 +252,10 @@ export function runDirtyDozenAssertions(): void {
         notify_email: 'student1@college.edu',
         notify_whatsapp: '+919876543210',
         order_type: 'online',
-        status: 'received',
+        status: 'pending_payment',
+        payment_method: 'upi',
+        payment_status: 'pending',
+        payment_ref: '',
         total_amount: 60,
         order_date: '2026-12-06',
         item_count: 1,
@@ -212,7 +269,107 @@ export function runDirtyDozenAssertions(): void {
     'PERMISSION_DENIED'
   );
 
-  // 5. Order identity spoofing (student sets another user's uid)
+  // 5. Missing compulsory WhatsApp number on student order rejected
+  assert.equal(
+    simulateOrderCreate(
+      studentAuth,
+      'order_no_wa',
+      {
+        order_number: 'M-1001A',
+        user_id: 'student_1',
+        customer_name: 'Student One',
+        campus_id: '2024CS101',
+        notify_email: 'student1@college.edu',
+        notify_whatsapp: '',
+        order_type: 'online',
+        status: 'pending_payment',
+        payment_method: 'upi',
+        payment_status: 'pending',
+        payment_ref: '',
+        total_amount: 60,
+        order_date: '2026-12-06',
+        item_count: 1,
+        items_summary: 'Masala Dosa x1',
+        createdAt: 'SERVER',
+        updatedAt: 'SERVER',
+      },
+      'student'
+    ),
+    'PERMISSION_DENIED'
+  );
+
+  // 6. Payment bypass on student order creation rejected (cannot create directly as received/paid)
+  assert.equal(
+    simulateOrderCreate(
+      studentAuth,
+      'order_bypass',
+      {
+        order_number: 'M-1001B',
+        user_id: 'student_1',
+        customer_name: 'Student One',
+        campus_id: '2024CS101',
+        notify_email: 'student1@college.edu',
+        notify_whatsapp: '+919876543210',
+        order_type: 'online',
+        status: 'received',
+        payment_method: 'upi',
+        payment_status: 'paid',
+        payment_ref: 'FAKE1234',
+        total_amount: 60,
+        order_date: '2026-12-06',
+        item_count: 1,
+        items_summary: 'Masala Dosa x1',
+        createdAt: 'SERVER',
+        updatedAt: 'SERVER',
+      },
+      'student'
+    ),
+    'PERMISSION_DENIED'
+  );
+
+  // 7. Student cannot self-confirm cash_counter payment
+  assert.equal(
+    simulateOrderPaymentConfirm(
+      studentAuth,
+      'student',
+      {
+        user_id: 'student_1',
+        status: 'pending_payment',
+        payment_status: 'pending',
+        payment_method: 'cash_counter',
+      },
+      {
+        status: 'received',
+        payment_status: 'paid',
+        payment_method: 'cash_counter',
+        payment_ref: 'CASH-1234',
+      }
+    ),
+    'PERMISSION_DENIED'
+  );
+
+  // 8. Student CAN confirm online UPI payment with valid ref
+  assert.equal(
+    simulateOrderPaymentConfirm(
+      studentAuth,
+      'student',
+      {
+        user_id: 'student_1',
+        status: 'pending_payment',
+        payment_status: 'pending',
+        payment_method: 'upi',
+      },
+      {
+        status: 'received',
+        payment_status: 'paid',
+        payment_method: 'upi',
+        payment_ref: 'UTR987654321',
+      }
+    ),
+    'ALLOW'
+  );
+
+  // 9. Order identity spoofing (student sets another user's uid)
   assert.equal(
     simulateOrderCreate(
       studentAuth,
@@ -223,9 +380,12 @@ export function runDirtyDozenAssertions(): void {
         customer_name: 'Victim',
         campus_id: '2024CS102',
         notify_email: 'student1@college.edu',
-        notify_whatsapp: '',
+        notify_whatsapp: '+919876543210',
         order_type: 'online',
-        status: 'received',
+        status: 'pending_payment',
+        payment_method: 'upi',
+        payment_status: 'pending',
+        payment_ref: '',
         total_amount: 60,
         order_date: '2026-12-06',
         item_count: 1,
@@ -238,7 +398,7 @@ export function runDirtyDozenAssertions(): void {
     'PERMISSION_DENIED'
   );
 
-  // 6. Spoofed notify_email on online student order rejected
+  // 10. Spoofed notify_email on online student order rejected
   assert.equal(
     simulateOrderCreate(
       studentAuth,
@@ -249,9 +409,12 @@ export function runDirtyDozenAssertions(): void {
         customer_name: 'Student One',
         campus_id: '2024CS101',
         notify_email: 'victim@college.edu',
-        notify_whatsapp: '',
+        notify_whatsapp: '+919876543210',
         order_type: 'online',
-        status: 'received',
+        status: 'pending_payment',
+        payment_method: 'upi',
+        payment_status: 'pending',
+        payment_ref: '',
         total_amount: 60,
         order_date: '2026-12-06',
         item_count: 1,
@@ -264,7 +427,7 @@ export function runDirtyDozenAssertions(): void {
     'PERMISSION_DENIED'
   );
 
-  // 7. Resource poisoning (1500-char ID)
+  // 11. Resource poisoning (1500-char ID)
   assert.equal(
     simulateOrderCreate(
       studentAuth,
@@ -275,9 +438,12 @@ export function runDirtyDozenAssertions(): void {
         customer_name: 'Student One',
         campus_id: '2024CS101',
         notify_email: 'student1@college.edu',
-        notify_whatsapp: '',
+        notify_whatsapp: '+919876543210',
         order_type: 'online',
-        status: 'received',
+        status: 'pending_payment',
+        payment_method: 'upi',
+        payment_status: 'pending',
+        payment_ref: '',
         total_amount: 60,
         order_date: '2026-12-06',
         item_count: 1,
@@ -290,8 +456,7 @@ export function runDirtyDozenAssertions(): void {
     'PERMISSION_DENIED'
   );
 
-  // 8. Image path sanitization invariant
+  // 12. Image path sanitization invariant
   assert.equal(IMAGE_PATH_RE.test('/images/menu/masala-dosa.webp'), true);
   assert.equal(IMAGE_PATH_RE.test('https://evil.example/hotlink.jpg'), false);
 }
-

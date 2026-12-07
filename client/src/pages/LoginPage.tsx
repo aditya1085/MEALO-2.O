@@ -10,6 +10,7 @@ import {
   LogIn,
   MailCheck,
   RefreshCw,
+  ShieldCheck,
   UserPlus,
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -17,14 +18,17 @@ import { CanteenPosterIllustration } from '../components/CafeDoodles';
 import { LanguageSwitch } from '../components/LanguageSwitch';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import { normalizeWhatsappNumber } from '../lib/firestoreApi';
 
 type AuthView = 'signin' | 'signup' | 'verify' | 'forgot';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const CAMPUS_ID_RE = /^[A-Za-z0-9_-]{4,32}$/;
 
-export function LoginPage() {
+interface LoginPageProps {
+  onOpenAdminLogin: () => void;
+}
+
+export function LoginPage({ onOpenAdminLogin }: LoginPageProps) {
   const {
     pendingVerificationEmail,
     loginWithGoogle,
@@ -53,7 +57,6 @@ export function LoginPage() {
   // Sign Up state
   const [fullName, setFullName] = useState('');
   const [campusId, setCampusId] = useState('');
-  const [whatsappNumber, setWhatsappNumber] = useState('');
   const [signupEmail, setSignupEmail] = useState('');
   const [signupPassword, setSignupPassword] = useState('');
   const [signupConfirmPassword, setSignupConfirmPassword] = useState('');
@@ -113,11 +116,18 @@ export function LoginPage() {
       case 'auth/popup-closed-by-user':
       case 'auth/cancelled-popup-request':
         return t('errorGooglePopupClosed');
+      case 'auth/popup-blocked':
+        return t('errorPopupBlocked');
+      case 'auth/unauthorized-domain':
+        return t('errorUnauthorizedDomain');
+      case 'auth/account-exists-with-different-credential':
+        return t('errorAccountDifferentCredential');
       case 'auth/email-not-verified':
         return t('errorEmailNotVerified');
       case 'auth/network-request-failed':
         return t('errorNetwork');
       default:
+        console.error('Firebase Auth error:', code || err);
         return t('errorGeneric');
     }
   }
@@ -175,7 +185,6 @@ export function LoginPage() {
     const trimmedName = fullName.trim();
     const normalizedCampusId = campusId.trim().toUpperCase();
     const normalizedEmail = signupEmail.trim().toLowerCase();
-    const normalizedWhatsapp = normalizeWhatsappNumber(whatsappNumber);
 
     if (trimmedName.length < 2 || trimmedName.length > 80) {
       setErrorMessage(t('errorInvalidName'));
@@ -183,10 +192,6 @@ export function LoginPage() {
     }
     if (!CAMPUS_ID_RE.test(normalizedCampusId)) {
       setErrorMessage(t('errorInvalidCampusId'));
-      return;
-    }
-    if (normalizedWhatsapp === null || normalizedWhatsapp === '') {
-      setErrorMessage(t('errorInvalidWhatsapp'));
       return;
     }
     if (!EMAIL_RE.test(normalizedEmail)) {
@@ -212,7 +217,6 @@ export function LoginPage() {
       await signupWithEmail({
         name: trimmedName,
         campusId: normalizedCampusId,
-        whatsappNumber: normalizedWhatsapp,
         email: normalizedEmail,
         password: signupPassword,
         preferredLanguage: language,
@@ -333,7 +337,17 @@ export function LoginPage() {
         <span className="font-script text-3xl leading-none font-bold tracking-tight text-[#17378C] whitespace-nowrap shrink-0">
           {t('appName')}
         </span>
-        <LanguageSwitch />
+        <div className="flex items-center gap-4 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenAdminLogin}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#17378C] hover:underline cursor-pointer whitespace-nowrap"
+          >
+            <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{t('adminLoginLink')}</span>
+          </button>
+          <LanguageSwitch />
+        </div>
       </header>
 
       <main className="flex-1 flex items-center justify-center px-4 py-8 sm:py-12">
@@ -488,6 +502,18 @@ export function LoginPage() {
                       <span>{isSubmitting ? t('signingIn') : t('signInButton')}</span>
                     </button>
                   </form>
+
+                  <div className="mt-5 pt-4 border-t border-[#E4DDD0] flex flex-wrap items-center justify-between gap-2 text-xs text-[#5A6275]">
+                    <span>{t('adminLoginPrompt')}</span>
+                    <button
+                      type="button"
+                      onClick={onOpenAdminLogin}
+                      className="inline-flex items-center gap-1.5 font-semibold text-[#17378C] hover:underline cursor-pointer"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{t('adminLoginOpenLink')}</span>
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -549,37 +575,19 @@ export function LoginPage() {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div>
-                        <label htmlFor="signup-email" className="block text-sm font-semibold text-[#1B243B] mb-1.5">
-                          {t('emailLabel')}
-                        </label>
-                        <input
-                          id="signup-email"
-                          type="email"
-                          autoComplete="email"
-                          value={signupEmail}
-                          onChange={(e) => setSignupEmail(e.target.value)}
-                          placeholder={t('emailPlaceholder')}
-                          className={inputClass}
-                        />
-                      </div>
-
-                      <div>
-                        <label htmlFor="signup-whatsapp" className="block text-sm font-semibold text-[#1B243B] mb-1.5">
-                          {t('whatsappLabel')}
-                        </label>
-                        <input
-                          id="signup-whatsapp"
-                          type="tel"
-                          autoComplete="tel"
-                          value={whatsappNumber}
-                          onChange={(e) => setWhatsappNumber(e.target.value)}
-                          placeholder={t('whatsappPlaceholder')}
-                          className={`${inputClass} tabular-nums`}
-                        />
-                        <p className="text-[11px] text-[#5A6275] mt-1">{t('whatsappHint')}</p>
-                      </div>
+                    <div>
+                      <label htmlFor="signup-email" className="block text-sm font-semibold text-[#1B243B] mb-1.5">
+                        {t('emailLabel')}
+                      </label>
+                      <input
+                        id="signup-email"
+                        type="email"
+                        autoComplete="email"
+                        value={signupEmail}
+                        onChange={(e) => setSignupEmail(e.target.value)}
+                        placeholder={t('emailPlaceholder')}
+                        className={inputClass}
+                      />
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

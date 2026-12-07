@@ -9,7 +9,6 @@ export interface AuthUser {
   uid: string;
   name: string;
   campus_id: string | null;
-  whatsapp_number: string | null;
   email: string;
   role: UserRole;
   preferred_language: Language;

@@ -1,4 +1,4 @@
-// Firebase client SDK initialization, startup connection check, and structured Firestore error handler.
+// Firebase client SDK initialization, separate Google Sign-In vs Drive Picker providers, startup connection check, and structured Firestore error handler.
 
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
@@ -13,16 +13,21 @@ export const WORKSPACE_SCOPES = [
 ] as const;
 
 const firestoreDatabaseId =
-  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
-  'ai-studio-mealo-3b041a0a-4937-4f31-808f-4c1f6f5e1ae4';
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId || '(default)';
 
 export const db = getFirestore(app, firestoreDatabaseId);
 export const auth = getAuth(app);
+
+// Keep standard Google Sign-In free of sensitive Drive scopes so every user can sign in cleanly.
 export const googleProvider = new GoogleAuthProvider();
-for (const scope of WORKSPACE_SCOPES) {
-  googleProvider.addScope(scope);
-}
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Dedicated provider requesting Google Drive scopes only when an Admin opens the Google Drive Picker.
+export const googleDriveProvider = new GoogleAuthProvider();
+for (const scope of WORKSPACE_SCOPES) {
+  googleDriveProvider.addScope(scope);
+}
+googleDriveProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',

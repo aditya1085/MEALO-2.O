@@ -1,16 +1,37 @@
-// Authenticated API endpoint sending MEALO digital bills, pickup tokens, and status completion alerts via Email & WhatsApp.
+// Authenticated API endpoint sending MEALO digital bills and order status alerts via Email.
 
 import { Router, type Response } from 'express';
 import { requireFirebaseVerifiedUser, type AuthenticatedRequest } from '../firebaseAuth.ts';
-import { isMailerConfigured, sendOrderNotificationEmail } from '../mailer.ts';
-import { isWhatsappConfigured, sendOrderNotificationWhatsapp, type OrderNotificationEvent } from '../whatsapp.ts';
+import {
+  buildTrackOrderUrl,
+  isMailerConfigured,
+  sendOrderNotificationEmail,
+  type OrderEmailEvent,
+} from '../mailer.ts';
+import {
+  fetchCallerFirestoreRole,
+  getMerchantSettlementAccount,
+  type OrderPaymentMethod,
+} from '../paymentStore.ts';
 
-const VALID_EVENTS = new Set<OrderNotificationEvent>(['received', 'ready', 'collected', 'cancelled']);
+const VALID_EVENTS = new Set<OrderEmailEvent>([
+  'payment_pending',
+  'received',
+  'ready',
+  'collected',
+  'cancelled',
+]);
+const VALID_PAYMENT_METHODS = new Set<OrderPaymentMethod>([
+  'upi',
+  'card',
+  'campus_wallet',
+  'cash_counter',
+]);
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const ORDER_NUMBER_RE = /^[A-Z0-9-]{2,24}$/;
 const CAMPUS_ID_RE = /^(|[A-Z0-9_-]{4,32})$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const E164_RE = /^(|\+[1-9]\d{7,14})$/;
+const PAYMENT_REF_RE = /^[A-Za-z0-9_\- ]{0,64}$/;
 
 interface ValidatedItem {
   name: string;
@@ -30,7 +51,7 @@ notificationRouter.post(
       return;
     }
 
-    const event = typeof body.event === 'string' ? (body.event as OrderNotificationEvent) : null;
+    const event = typeof body.event === 'string' ? (body.event as OrderEmailEvent) : null;
     const orderId = typeof body.orderId === 'string' ? body.orderId.trim() : '';
     const orderNumber = typeof body.orderNumber === 'string' ? body.orderNumber.trim().toUpperCase() : '';
     const orderType = body.orderType === 'walk_in' ? 'walk_in' : 'online';
@@ -38,8 +59,12 @@ notificationRouter.post(
     const campusId = typeof body.campusId === 'string' ? body.campusId.trim().toUpperCase() : '';
     const recipientEmail =
       typeof body.recipientEmail === 'string' ? body.recipientEmail.trim().toLowerCase().slice(0, 254) : '';
-    const recipientWhatsapp =
-      typeof body.recipientWhatsapp === 'string' ? body.recipientWhatsapp.trim().slice(0, 20) : '';
+    const rawPaymentMethod = typeof body.paymentMethod === 'string' ? body.paymentMethod.trim() : 'upi';
+    const paymentMethod: OrderPaymentMethod = VALID_PAYMENT_METHODS.has(rawPaymentMethod as OrderPaymentMethod)
+      ? (rawPaymentMethod as OrderPaymentMethod)
+      : 'upi';
+    const paymentStatus: 'pending' | 'paid' = body.paymentStatus === 'paid' ? 'paid' : 'pending';
+    const paymentRef = typeof body.paymentRef === 'string' ? body.paymentRef.trim().slice(0, 64) : '';
     const totalAmount = Number(body.totalAmount);
     const orderDate = typeof body.orderDate === 'string' ? body.orderDate.trim().slice(0, 32) : '';
     const language = body.language === 'hi' ? 'hi' : 'en';
@@ -51,7 +76,7 @@ notificationRouter.post(
       !ORDER_NUMBER_RE.test(orderNumber) ||
       customerName.length < 1 ||
       !CAMPUS_ID_RE.test(campusId) ||
-      !E164_RE.test(recipientWhatsapp) ||
+      !PAYMENT_REF_RE.test(paymentRef) ||
       !Number.isFinite(totalAmount) ||
       totalAmount < 0 ||
       totalAmount > 500000
@@ -65,6 +90,16 @@ notificationRouter.post(
       return;
     }
 
+    const caller = req.firebaseUser!;
+    const callerEmail = (caller.email || '').trim().toLowerCase();
+    if (recipientEmail && recipientEmail !== callerEmail) {
+      const role = await fetchCallerFirestoreRole(req);
+      if (role !== 'staff' && role !== 'admin') {
+        res.status(403).json({ error: 'forbidden_recipient' });
+        return;
+      }
+    }
+
     const rawItems = Array.isArray(body.items) ? body.items.slice(0, 50) : [];
     const items: ValidatedItem[] = [];
     for (const raw of rawItems) {
@@ -73,7 +108,15 @@ notificationRouter.post(
       const name = typeof itemObj.name === 'string' ? itemObj.name.trim().slice(0, 100) : '';
       const quantity = Math.floor(Number(itemObj.quantity));
       const unitPrice = Number(itemObj.unitPrice);
-      if (!name || !Number.isFinite(quantity) || quantity < 1 || quantity > 50 || !Number.isFinite(unitPrice) || unitPrice < 0 || unitPrice > 10000) {
+      if (
+        !name ||
+        !Number.isFinite(quantity) ||
+        quantity < 1 ||
+        quantity > 50 ||
+        !Number.isFinite(unitPrice) ||
+        unitPrice < 0 ||
+        unitPrice > 10000
+      ) {
         continue;
       }
       items.push({ name, quantity, unitPrice });
@@ -85,51 +128,36 @@ notificationRouter.post(
     }
 
     const emailConfigured = isMailerConfigured();
-    const whatsappConfigured = isWhatsappConfigured();
+    const merchant = getMerchantSettlementAccount();
+    let emailSent = false;
 
-    const [emailResult, whatsappResult] = await Promise.allSettled([
-      recipientEmail
-        ? sendOrderNotificationEmail({
-            to: recipientEmail,
-            event,
-            orderId,
-            orderNumber,
-            orderType,
-            customerName,
-            campusId,
-            whatsappNumber: recipientWhatsapp,
-            totalAmount: Math.round(totalAmount * 100) / 100,
-            orderDate,
-            language,
-            items,
-          })
-        : Promise.resolve({ sent: false, reason: 'no_recipient_email' }),
-      recipientWhatsapp
-        ? sendOrderNotificationWhatsapp({
-            to: recipientWhatsapp,
-            event,
-            orderId,
-            orderNumber,
-            orderType,
-            customerName,
-            campusId,
-            totalAmount: Math.round(totalAmount * 100) / 100,
-            orderDate,
-            language,
-            items,
-          })
-        : Promise.resolve({ sent: false, reason: 'no_recipient_whatsapp' }),
-    ]);
-
-    const emailSent = emailResult.status === 'fulfilled' && emailResult.value.sent;
-    const whatsappSent = whatsappResult.status === 'fulfilled' && whatsappResult.value.sent;
+    const finalRecipient = recipientEmail || callerEmail;
+    if (finalRecipient && emailConfigured) {
+      const emailResult = await sendOrderNotificationEmail({
+        to: finalRecipient,
+        event,
+        orderId,
+        orderNumber,
+        orderType,
+        customerName,
+        campusId,
+        paymentMethod,
+        paymentStatus,
+        paymentRef,
+        settledToLabel: `${merchant.account_holder_name} (${merchant.bank_name} •••• ${merchant.account_last4})`,
+        totalAmount: Math.round(totalAmount * 100) / 100,
+        orderDate,
+        language,
+        trackOrderUrl: buildTrackOrderUrl(orderNumber),
+        items,
+      }).catch(() => ({ sent: false }));
+      emailSent = emailResult.sent;
+    }
 
     res.json({
       ok: true,
       emailSent,
       emailConfigured,
-      whatsappSent,
-      whatsappConfigured,
     });
   }
 );

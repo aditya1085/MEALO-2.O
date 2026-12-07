@@ -28,6 +28,44 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
+const SAFE_ORDER_NUMBER_RE = /^[A-Z0-9-]{2,24}$/;
+
+export function buildTrackOrderUrl(orderNumber?: string): string | null {
+  const rawBase = process.env.APP_URL?.trim() || '';
+  if (!rawBase) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawBase);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return null;
+  }
+
+  const target = new URL('/student', parsed.origin);
+  target.searchParams.set('tab', 'orders');
+  const cleanOrder = (orderNumber || '').trim().toUpperCase();
+  if (SAFE_ORDER_NUMBER_RE.test(cleanOrder)) {
+    target.searchParams.set('order', cleanOrder);
+  }
+  return target.toString();
+}
+
+function sanitizeHttpUrl(raw?: string | null): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function createTransporter() {
   const cfg = getSmtpConfig();
   return nodemailer.createTransport({
@@ -144,7 +182,7 @@ export async function sendPasswordResetEmail(params: {
   });
 }
 
-export type OrderEmailEvent = 'received' | 'ready' | 'collected' | 'cancelled';
+export type OrderEmailEvent = 'payment_pending' | 'received' | 'ready' | 'collected' | 'cancelled';
 
 export interface OrderNotificationEmailPayload {
   to: string;
@@ -154,15 +192,35 @@ export interface OrderNotificationEmailPayload {
   orderType: 'online' | 'walk_in';
   customerName: string;
   campusId: string;
-  whatsappNumber: string;
+  paymentMethod: 'upi' | 'card' | 'campus_wallet' | 'cash_counter';
+  paymentStatus: 'pending' | 'paid';
+  paymentRef?: string;
+  settledToLabel?: string;
   totalAmount: number;
   orderDate: string;
   language: LanguageCode;
+  trackOrderUrl?: string | null;
   items: Array<{
     name: string;
     quantity: number;
     unitPrice: number;
   }>;
+}
+
+function getEmailPaymentMethodLabel(
+  method: OrderNotificationEmailPayload['paymentMethod'],
+  isHindi: boolean
+): string {
+  switch (method) {
+    case 'upi':
+      return isHindi ? 'डायरेक्ट UPI (QR स्कैन)' : 'Direct UPI (QR Scan)';
+    case 'card':
+      return isHindi ? 'डेबिट / क्रेडिट कार्ड' : 'Debit / Credit Card';
+    case 'campus_wallet':
+      return isHindi ? 'कैंपस वॉलेट' : 'Campus Wallet';
+    case 'cash_counter':
+      return isHindi ? 'काउंटर पर नकद' : 'Cash at Counter';
+  }
 }
 
 export async function sendOrderNotificationEmail(
@@ -180,15 +238,32 @@ export async function sendOrderNotificationEmail(
   const safeOrderNumber = escapeHtml(payload.orderNumber);
   const safeOrderId = escapeHtml(payload.orderId);
   const safeCampusId = escapeHtml(payload.campusId || '—');
-  const safeWhatsapp = escapeHtml(payload.whatsappNumber || '—');
+  const safeSettledTo = escapeHtml(payload.settledToLabel || 'MEALO Campus Canteen');
   const safeDate = escapeHtml(payload.orderDate || '');
+  const safePaymentMethod = escapeHtml(getEmailPaymentMethodLabel(payload.paymentMethod, isHindi));
+  const safePaymentRef = escapeHtml(payload.paymentRef || '');
+  const isPaid = payload.paymentStatus === 'paid';
+
+  const resolvedTrackUrl =
+    sanitizeHttpUrl(payload.trackOrderUrl) ?? buildTrackOrderUrl(payload.orderNumber);
+  const safeTrackUrl = resolvedTrackUrl ? escapeHtml(resolvedTrackUrl) : '';
+  const showTrackButton =
+    Boolean(safeTrackUrl) &&
+    (payload.event === 'received' ||
+      payload.event === 'ready' ||
+      payload.event === 'payment_pending' ||
+      payload.event === 'collected');
 
   const subject = (() => {
     switch (payload.event) {
+      case 'payment_pending':
+        return isHindi
+          ? `MEALO टोकन #${payload.orderNumber} — भुगतान बाकी है (ऑर्डर कन्फर्म नहीं)`
+          : `MEALO Token #${payload.orderNumber} — Payment Pending (Not Confirmed Yet)`;
       case 'received':
         return isHindi
-          ? `MEALO बिल और टोकन #${payload.orderNumber} — ऑर्डर मिल गया`
-          : `MEALO Bill & Token #${payload.orderNumber} — Order Received`;
+          ? `आपका MEALO ऑर्डर #${payload.orderNumber} कन्फर्म हो गया है!`
+          : `Your MEALO Order #${payload.orderNumber} Has Been Confirmed!`;
       case 'ready':
         return isHindi
           ? `MEALO टोकन #${payload.orderNumber} — काउंटर पर तैयार है`
@@ -205,7 +280,8 @@ export async function sendOrderNotificationEmail(
   })();
 
   const badgeColors: Record<OrderEmailEvent, { bg: string; fg: string; labelEn: string; labelHi: string }> = {
-    received: { bg: '#E9EFFB', fg: '#17378C', labelEn: 'Order Received · Bill & Token', labelHi: 'ऑर्डर मिल गया · बिल और टोकन' },
+    payment_pending: { bg: '#FFF3D6', fg: '#B77911', labelEn: 'Payment Pending · Not Confirmed', labelHi: 'भुगतान बाकी · कन्फर्म नहीं' },
+    received: { bg: '#DCF0E6', fg: '#1B6B4A', labelEn: 'Order Confirmed · Paid', labelHi: 'ऑर्डर कन्फर्म · भुगतान सफल' },
     ready: { bg: '#DCF0E6', fg: '#1B6B4A', labelEn: 'Ready for Pickup', labelHi: 'पिकअप के लिए तैयार' },
     collected: { bg: '#DCF0E6', fg: '#1B6B4A', labelEn: 'Order Completed & Collected', labelHi: 'ऑर्डर पूरा और दे दिया गया' },
     cancelled: { bg: '#FDECEC', fg: '#C03B2B', labelEn: 'Order Cancelled', labelHi: 'ऑर्डर रद्द' },
@@ -214,10 +290,14 @@ export async function sendOrderNotificationEmail(
   const badge = badgeColors[payload.event];
   const introText = (() => {
     switch (payload.event) {
+      case 'payment_pending':
+        return isHindi
+          ? 'भुगतान अभी पूरा नहीं हुआ है — कृपया पहले भुगतान की पुष्टि करें। जब तक भुगतान पूरा नहीं होता, आपका ऑर्डर कन्फर्म नहीं होगा।'
+          : 'Payment is not done yet — please confirm your payment first. Your order is not confirmed until payment is completed.';
       case 'received':
         return isHindi
-          ? 'आपका ऑर्डर मिल गया है। तैयार होने पर काउंटर पर नीचे दिया टोकन नंबर दिखाएं।'
-          : 'Your order has been received. Show your Token Number below at the canteen counter once Ready.';
+          ? 'आपका ऑर्डर कन्फर्म हो गया है और किचन में भेज दिया गया है! नीचे दिए गए लिंक से अपने ऑर्डर की लाइव स्थिति ट्रैक करें और तैयार होने पर काउंटर पर टोकन नंबर दिखाएं।'
+          : 'Your order has been confirmed and sent to the kitchen! Use the button below to track your live order status and show your Token Number at the counter once Ready.';
       case 'ready':
         return isHindi
           ? 'आपका ऑर्डर काउंटर पर तैयार है! कृपया आकर अपना खाना लें।'
@@ -245,6 +325,14 @@ export async function sendOrderNotificationEmail(
       `;
     })
     .join('');
+
+  const paymentSummaryText = isPaid
+    ? isHindi
+      ? `भुगतान सफल (${safePaymentMethod}${safePaymentRef ? ` · Ref: ${safePaymentRef}` : ''})`
+      : `Paid via ${safePaymentMethod}${safePaymentRef ? ` · Ref: ${safePaymentRef}` : ''}`
+    : isHindi
+      ? `भुगतान बाकी है (${safePaymentMethod}) — कृपया पहले भुगतान की पुष्टि करें`
+      : `Payment Pending (${safePaymentMethod}) — Please confirm payment first`;
 
   const html = `
     <div style="font-family: Arial, sans-serif; background:#F7F2E8; padding:24px; color:#1B243B;">
@@ -285,8 +373,12 @@ export async function sendOrderNotificationEmail(
             <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:700; color:#17378C; text-align:right;">${safeCampusId}</td>
           </tr>
           <tr>
-            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">${isHindi ? 'व्हाट्सऐप नंबर' : 'WhatsApp'}</td>
-            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:700; color:#1B243B; text-align:right;">${safeWhatsapp}</td>
+            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">${isHindi ? 'प्राप्तकर्ता खाता (Settled To)' : 'Paid / Payable To'}</td>
+            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:700; color:#1B243B; text-align:right;">${safeSettledTo}</td>
+          </tr>
+          <tr>
+            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">${isHindi ? 'भुगतान' : 'Payment'}</td>
+            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:700; color:${isPaid ? '#1B6B4A' : '#B77911'}; text-align:right;">${paymentSummaryText}</td>
           </tr>
           <tr>
             <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">${isHindi ? 'तारीख / प्रकार' : 'Date / Mode'}</td>
@@ -294,7 +386,7 @@ export async function sendOrderNotificationEmail(
           </tr>
         </table>
 
-        <table style="width:100%; border-collapse:collapse; margin-bottom:16px;">
+        <table style="width:100%; border-collapse:collapse; margin-bottom:20px;">
           <thead>
             <tr style="border-bottom:2px solid #E4DDD0;">
               <th style="padding:8px; text-align:left; font-size:12px; color:#5A6275;">${isHindi ? 'व्यंजन' : 'Dish'}</th>
@@ -307,9 +399,20 @@ export async function sendOrderNotificationEmail(
           </tbody>
         </table>
 
-        <p style="margin:0; font-size:12px; color:#5A6275;">
-          ${isHindi ? 'भुगतान तरीका: पिकअप पर पैसे दें' : 'Payment mode: Pay at pickup'}
-        </p>
+        ${
+          showTrackButton
+            ? `
+        <div style="text-align:center; margin-top:20px; padding-top:16px; border-top:1px solid #E4DDD0;">
+          <a href="${safeTrackUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block; background:#17378C; color:#FFFFFF; text-decoration:none; font-weight:700; font-size:14px; padding:12px 28px; border-radius:999px;">
+            ${isHindi ? 'अपना ऑर्डर ट्रैक करें →' : 'Track Your Order →'}
+          </a>
+          <p style="margin:10px 0 0; font-size:11px; color:#5A6275; word-break:break-all;">
+            ${isHindi ? 'या यह लिंक खोलें:' : 'Or open this link:'} <a href="${safeTrackUrl}" style="color:#17378C;">${safeTrackUrl}</a>
+          </p>
+        </div>
+        `
+            : ''
+        }
       </div>
     </div>
   `;
@@ -320,18 +423,23 @@ export async function sendOrderNotificationEmail(
 
   const text = [
     subject,
+    introText,
     '',
     `Token No: #${payload.orderNumber}`,
     `Order ID: ${payload.orderId}`,
     `Campus ID: ${payload.campusId || 'N/A'}`,
     `Customer: ${payload.customerName}`,
-    payload.whatsappNumber ? `WhatsApp: ${payload.whatsappNumber}` : '',
+    `Paid / Payable To: ${payload.settledToLabel || 'MEALO Campus Canteen'}`,
+    `Payment: ${paymentSummaryText}`,
     `Date: ${payload.orderDate}`,
     '',
     'Items:',
     textItems,
     '',
-    `Total Amount: INR ${payload.totalAmount} (Pay at pickup)`,
+    `Total Amount: INR ${payload.totalAmount}`,
+    showTrackButton && resolvedTrackUrl
+      ? `\n${isHindi ? 'अपना ऑर्डर ट्रैक करें' : 'Track your order'}: ${resolvedTrackUrl}`
+      : '',
   ]
     .filter(Boolean)
     .join('\n');

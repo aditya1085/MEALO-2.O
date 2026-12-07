@@ -1,7 +1,7 @@
 // Coordinates Staff tabs (Live Orders, Sold-out, Walk-in Order, Waste Log) with real-time Firestore queue & new-order highlighting.
 
 import { ClipboardCheck, PlusSquare, Power, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppShell, type NavItem } from '../components/AppShell';
 import { StaffOrdersTab } from '../components/StaffOrdersTab';
 import { StaffSoldOutTab } from '../components/StaffSoldOutTab';
@@ -12,17 +12,25 @@ import { useLanguage } from '../context/LanguageContext';
 import {
   advanceOrderStatus,
   cancelOrder,
+  cancelPendingOrder,
+  confirmOrderPayment,
+  confirmPendingOrderPayment,
   createWasteRecord,
+  fetchStaffPendingOrders,
   getTodayIsoDate,
+  isPendingServerOrder,
   listMenuItems,
   listTodayWasteRecords,
   placeOrderAtomic,
+  placeOrderPendingPayment,
   subscribeStaffOrders,
   toggleMenuAvailability,
   triggerOrderNotification,
 } from '../lib/firestoreApi';
+import { fetchPaymentConfig } from '../lib/paymentClient';
 import type {
   MenuItem,
+  MerchantSettlementAccount,
   OrderNotificationDelivery,
   OrderRecord,
   OrderStatus,
@@ -39,7 +47,8 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
   const { language, t } = useLanguage();
 
   const [activeTab, setActiveTab] = useState<'queue' | 'soldout' | 'walkin' | 'waste'>('queue');
-  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [firestoreOrders, setFirestoreOrders] = useState<OrderRecord[]>([]);
+  const [pendingOrders, setPendingOrders] = useState<OrderRecord[]>([]);
   const [isOrdersLoading, setIsOrdersLoading] = useState(true);
   const [ordersError, setOrdersError] = useState<string | null>(null);
   const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
@@ -56,6 +65,7 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
   const [walkInError, setWalkInError] = useState<string | null>(null);
   const [savedWalkInOrder, setSavedWalkInOrder] = useState<OrderRecord | null>(null);
   const [savedWalkInDelivery, setSavedWalkInDelivery] = useState<OrderNotificationDelivery | null>(null);
+  const [merchantAccount, setMerchantAccount] = useState<MerchantSettlementAccount | null>(null);
 
   const [wasteEntries, setWasteEntries] = useState<WasteRecord[]>([]);
   const [isWasteLoading, setIsWasteLoading] = useState(true);
@@ -94,7 +104,14 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
   useEffect(() => {
     void loadMenu();
     void loadWaste();
-  }, [loadMenu, loadWaste]);
+    if (user) {
+      void getIdToken().then((token) =>
+        fetchPaymentConfig(token).then((cfg) => {
+          if (cfg?.merchant) setMerchantAccount(cfg.merchant);
+        })
+      );
+    }
+  }, [loadMenu, loadWaste, user, getIdToken]);
 
   // Live Firestore listener for incoming kitchen orders.
   useEffect(() => {
@@ -137,7 +154,7 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
         seenOrderIdsRef.current = nextSeen;
         hasLoadedOrdersRef.current = true;
 
-        setOrders(fetched);
+        setFirestoreOrders(fetched);
         setOrdersError(null);
         setIsOrdersLoading(false);
       },
@@ -149,6 +166,89 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
 
     return unsubscribe;
   }, [user, ordersRefreshKey, t]);
+
+  const loadPendingOrders = useCallback(async () => {
+    if (!user) return;
+    const token = await getIdToken();
+    const list = await fetchStaffPendingOrders(token);
+    setPendingOrders(list);
+  }, [user, getIdToken]);
+
+  useEffect(() => {
+    void loadPendingOrders();
+  }, [loadPendingOrders, ordersRefreshKey]);
+
+  useEffect(() => {
+    if (!user) return;
+    const timer = window.setInterval(() => {
+      void loadPendingOrders();
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [user, loadPendingOrders]);
+
+  const orders = useMemo<OrderRecord[]>(() => {
+    const confirmedNumbers = new Set(firestoreOrders.map((o) => o.order_number));
+    const uniquePending = pendingOrders.filter((o) => !confirmedNumbers.has(o.order_number));
+    return [...uniquePending, ...firestoreOrders];
+  }, [firestoreOrders, pendingOrders]);
+
+  async function handleConfirmOrderPayment(order: OrderRecord) {
+    if (!user) return;
+    setBusyOrderId(order.id);
+    setOrdersError(null);
+    try {
+      if (isPendingServerOrder(order.id)) {
+        const idToken = await getIdToken();
+        if (!idToken) {
+          setOrdersError(t('errorGeneric'));
+          return;
+        }
+        const result = await confirmPendingOrderPayment({
+          mode: 'staff',
+          idToken,
+          actorUid: user.uid,
+          order,
+          paymentMethod: order.payment_method,
+          language,
+        });
+        if (!result.ok) {
+          const names = result.unavailableItems
+            .map((entry) => (language === 'hi' ? entry.name_hi : entry.name_en))
+            .join(', ');
+          setOrdersError(`${t('errorItemsUnavailable')} ${names}`);
+          await loadMenu();
+          return;
+        }
+        setPendingOrders((prev) => prev.filter((o) => o.id !== order.id));
+        return;
+      }
+
+      const confirmed = await confirmOrderPayment(order.id, {
+        paymentMethod: order.payment_method,
+      });
+
+      const updatedOrder: OrderRecord = {
+        ...order,
+        status: 'received',
+        payment_status: 'paid',
+        payment_method: confirmed.paymentMethod,
+        payment_ref: confirmed.paymentRef,
+      };
+
+      void getIdToken().then((idToken) =>
+        triggerOrderNotification({
+          idToken,
+          order: updatedOrder,
+          event: 'received',
+          language,
+        })
+      );
+    } catch {
+      setOrdersError(t('errorGeneric'));
+    } finally {
+      setBusyOrderId(null);
+    }
+  }
 
   async function handleAdvanceOrder(orderId: string, currentStatus: OrderStatus) {
     if (!user) return;
@@ -202,6 +302,14 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
     setOrdersError(null);
     const targetOrder = orders.find((o) => o.id === orderId);
     try {
+      if (isPendingServerOrder(orderId)) {
+        const idToken = await getIdToken();
+        if (!idToken) throw new Error('missing_token');
+        await cancelPendingOrder(orderId, idToken, language);
+        setPendingOrders((prev) => prev.filter((o) => o.id !== orderId));
+        return;
+      }
+
       await cancelOrder(orderId);
       setHighlightedIds((prev) => {
         if (!prev.has(orderId)) return prev;
@@ -268,13 +376,46 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
     setSavedWalkInDelivery(null);
 
     try {
+      if (!customer.markPaidImmediately) {
+        const idToken = await getIdToken();
+        if (!idToken) {
+          setWalkInError(t('errorGeneric'));
+          return false;
+        }
+        const pendingResult = await placeOrderPendingPayment({
+          idToken,
+          customerName: customer.customerName || 'Walk-in',
+          campusId: customer.campusId,
+          notifyEmail: customer.notifyEmail,
+          orderType: 'walk_in',
+          paymentMethod: customer.paymentMethod,
+          language,
+          items: itemsPayload,
+        });
+
+        if (!pendingResult.ok) {
+          const names = pendingResult.unavailableItems
+            .map((entry) => (language === 'hi' ? entry.name_hi : entry.name_en))
+            .join(', ');
+          setWalkInError(`${t('errorItemsUnavailable')} ${names}`);
+          await loadMenu();
+          return false;
+        }
+
+        setSavedWalkInOrder(pendingResult.order);
+        setSavedWalkInDelivery(pendingResult.delivery);
+        setPendingOrders((prev) => [...prev, pendingResult.order]);
+        return true;
+      }
+
       const result = await placeOrderAtomic({
         userId: user.uid,
         customerName: customer.customerName || 'Walk-in',
         campusId: customer.campusId,
         notifyEmail: customer.notifyEmail,
-        notifyWhatsapp: customer.notifyWhatsapp,
         orderType: 'walk_in',
+        paymentMethod: customer.paymentMethod,
+        markPaidImmediately: true,
         items: itemsPayload,
       });
 
@@ -338,7 +479,11 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
   }
 
   const openOrderCount = orders.filter(
-    (o) => o.status === 'received' || o.status === 'preparing' || o.status === 'ready'
+    (o) =>
+      o.status === 'pending_payment' ||
+      o.status === 'received' ||
+      o.status === 'preparing' ||
+      o.status === 'ready'
   ).length;
   const queueTabLabel = openOrderCount > 0 ? `${t('navLiveOrders')} (${openOrderCount})` : t('navLiveOrders');
 
@@ -371,6 +516,7 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
           pulsingNewIds={pulsingNewIds}
           busyOrderId={busyOrderId}
           onRefresh={() => setOrdersRefreshKey((k) => k + 1)}
+          onConfirmPayment={(order) => void handleConfirmOrderPayment(order)}
           onAdvanceOrder={(orderId, currentStatus) => void handleAdvanceOrder(orderId, currentStatus)}
           onCancelOrder={(orderId) => void handleCancelOrder(orderId)}
         />
@@ -389,6 +535,7 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
       {activeTab === 'walkin' && (
         <StaffWalkInTab
           items={menuItems}
+          merchant={merchantAccount}
           isSaving={isSavingWalkIn}
           errorMessage={walkInError}
           savedOrder={savedWalkInOrder}

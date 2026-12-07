@@ -24,14 +24,13 @@ import {
 } from 'react';
 import type { Language } from '../i18n';
 import type { AuthUser } from '../lib/api';
-import { auth, googleProvider } from '../lib/firebase';
-import { ensureUserProfile, normalizeWhatsappNumber, updateOwnProfile } from '../lib/firestoreApi';
+import { auth, googleDriveProvider, googleProvider } from '../lib/firebase';
+import { ensureUserProfile, updateOwnProfile } from '../lib/firestoreApi';
 import { useLanguage } from './LanguageContext';
 
 interface SignupDefaults {
   name: string;
   campusId: string;
-  whatsappNumber: string;
   preferredLanguage: Language;
 }
 
@@ -47,7 +46,6 @@ interface AuthContextValue {
   signupWithEmail: (params: {
     name: string;
     campusId: string;
-    whatsappNumber: string;
     email: string;
     password: string;
     preferredLanguage: Language;
@@ -56,7 +54,7 @@ interface AuthContextValue {
   refreshVerification: () => Promise<boolean>;
   sendPasswordReset: (email: string) => Promise<void>;
   updateCampusId: (campusId: string) => Promise<void>;
-  updateContactDetails: (updates: { campusId?: string; whatsappNumber?: string }) => Promise<void>;
+  updateContactDetails: (updates: { campusId?: string }) => Promise<void>;
   getIdToken: () => Promise<string | null>;
   authorizeGooglePicker: (forceRefresh?: boolean) => Promise<string>;
   clearGoogleAccessToken: () => void;
@@ -153,8 +151,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const result =
       currentUser && hasGoogleProvider
-        ? await reauthenticateWithPopup(currentUser, googleProvider)
-        : await signInWithPopup(auth, googleProvider);
+        ? await reauthenticateWithPopup(currentUser, googleDriveProvider)
+        : await signInWithPopup(auth, googleDriveProvider);
 
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
@@ -180,7 +178,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (params: {
       name: string;
       campusId: string;
-      whatsappNumber: string;
       email: string;
       password: string;
       preferredLanguage: Language;
@@ -192,7 +189,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       pendingDefaultsRef.current = {
         name: trimmedName,
         campusId: normalizedCampus,
-        whatsappNumber: params.whatsappNumber,
         preferredLanguage: params.preferredLanguage,
       };
 
@@ -238,14 +234,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const updateContactDetails = useCallback(
-    async (updates: { campusId?: string; whatsappNumber?: string }) => {
+    async (updates: { campusId?: string }) => {
       if (!user) return;
-      const payload: { campus_id?: string; whatsapp_number?: string } = {};
+      const payload: { campus_id?: string } = {};
       if (typeof updates.campusId === 'string') {
         payload.campus_id = updates.campusId.trim().toUpperCase();
-      }
-      if (typeof updates.whatsappNumber === 'string') {
-        payload.whatsapp_number = normalizeWhatsappNumber(updates.whatsappNumber) ?? '';
       }
       await updateOwnProfile(user.uid, payload);
       setUser((prev) =>
@@ -253,9 +246,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           ? {
               ...prev,
               ...(payload.campus_id !== undefined ? { campus_id: payload.campus_id || null } : {}),
-              ...(payload.whatsapp_number !== undefined
-                ? { whatsapp_number: payload.whatsapp_number || null }
-                : {}),
             }
           : prev
       );

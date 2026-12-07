@@ -6,11 +6,12 @@
 2. **No Self-Assigned Privileges**: A user creating `/users/{userId}` may only assign `role: "student"` unless their verified token email matches the bootstrapped admin (`adityatripathi240815@acropolis.in`). Only an admin may change another user's `role`.
 3. **PII Isolation**: `/users/{userId}` contains `email` and `campus_id`; `get` is restricted to `isOwner(userId) || isAdmin()`, and `list` is restricted to `isAdmin()`.
 4. **Menu Integrity & Tiered Updates**: Only admins may create/delete menu items or edit prices/names/categories/images. Staff may update **only** `is_available` and `updatedAt` on active menu items.
-5. **Order Ownership, Atomicity & Terminal Locking**:
-   - Online orders must set `user_id == request.auth.uid`, `order_type == "online"`, `status == "received"`, `item_count >= 1`, and atomically batch-write matching `/orders/{orderId}/items/{lineId}` docs validated against existing `/menu_items/{itemId}`.
-   - Walk-in orders (`order_type == "walk_in"`, `user_id == "walk_in"`) may only be created by `isStaff() || isAdmin()`.
-   - Students may only transition their own order from `"received"` to `"cancelled"`.
-   - Staff may only transition orders forward (`received -> preparing -> ready -> collected`) or cancel active orders (`received | preparing | ready -> cancelled`).
+5. **Order Ownership, Compulsory WhatsApp, Payment Gate, Atomicity & Terminal Locking**:
+   - Online orders must set `user_id == request.auth.uid`, `order_type == "online"`, compulsory E.164 `notify_whatsapp` (`^\+[1-9]\d{7,14}$`), `status == "pending_payment"`, `payment_status == "pending"`, `payment_ref == ""`, valid `payment_method`, `item_count >= 1`, and atomically batch-write matching `/orders/{orderId}/items/{lineId}` docs validated against existing `/menu_items/{itemId}`.
+   - Walk-in orders (`order_type == "walk_in"`, `user_id == "walk_in"`) may only be created by `isStaff() || isAdmin()` and may start as either `pending_payment` (`payment_status == "pending"`) or `received` (`payment_status == "paid"` with non-empty `payment_ref`).
+   - Students may confirm payment on their own `pending_payment` order only via online payment methods (`upi`, `card`, `campus_wallet`) with a valid `payment_ref` (4–64 chars), transitioning `pending_payment -> received` and `pending -> paid`. Students cannot self-confirm `cash_counter` orders.
+   - Students may only cancel their own order while in `"pending_payment"` or `"received"`.
+   - Staff may confirm payment (`pending_payment -> received`, `payment_status: "paid"`) on any pending order, cancel active orders, or advance confirmed/paid orders forward (`received -> preparing -> ready -> collected`). Staff cannot start preparing an unpaid `pending_payment` order.
    - Orders in terminal states (`collected`, `cancelled`) are locked against non-admin updates.
 6. **Waste Referential Integrity**: `/waste_records/{wasteId}` requires `isStaff() || isAdmin()`, `logged_by == request.auth.uid`, valid `reason`, integer `quantity` in `1..500`, and `exists(/databases/$(database)/documents/menu_items/$(incoming().item_id))`.
 7. **Temporal & Length Bounds**: All `createdAt`/`updatedAt` timestamps must equal `request.time`; all IDs match `^[a-zA-Z0-9_-]+$` (`<= 128` chars); all strings enforce strict `size()` limits.
@@ -25,9 +26,9 @@
 4. **PII Blanket Read** (`/users/otherUser` get or `/users` list): Student attempts to read another student's profile or list users. -> **DENIED**.
 5. **Shadow / Ghost Field Injection** (`/orders/{orderId}` create): Student includes extra field `"discountOverride": 100`. -> **DENIED**.
 6. **Orphaned Order Without Line Items** (`/orders/{orderId}` create): Student creates order with `item_count: 1` without a matching `/orders/{orderId}/items/{lineId}` in the same atomic batch, or references non-existent `menu_items` doc. -> **DENIED**.
-7. **Order Identity Spoofing** (`/orders/{orderId}` create): Student A sets `"user_id": "studentB"` or `"order_type": "walk_in"`. -> **DENIED**.
-8. **Order State Skipping** (`/orders/{orderId}` update): Student marks their own `"received"` order as `"collected"` or `"ready"`. -> **DENIED**.
-9. **Terminal State Re-opening** (`/orders/{orderId}` update): Staff tries to move a `"cancelled"` or `"collected"` order back to `"preparing"`. -> **DENIED**.
+7. **Order Identity Spoofing / Missing WhatsApp / Payment Bypass** (`/orders/{orderId}` create): Student sets `"user_id": "studentB"`, omits `notify_whatsapp`, or tries to create with `status: "received"` / `payment_status: "paid"`. -> **DENIED**.
+8. **Order State Skipping & Cash Self-Confirm** (`/orders/{orderId}` update): Student marks `"pending_payment"` as `"preparing"` or self-confirms `"cash_counter"` payment without staff. -> **DENIED**.
+9. **Terminal State Re-opening & Preparing Unpaid Order** (`/orders/{orderId}` update): Staff tries to move `"cancelled"`/`"collected"` back to `"preparing"`, or tries to move `"pending_payment"` directly to `"preparing"`. -> **DENIED**.
 10. **Staff Price Tampering** (`/menu_items/{itemId}` update): Staff sends `{ "is_available": false, "price": 1 }` to alter price while toggling sold-out. -> **DENIED**.
 11. **Resource Exhaustion / ID Poisoning** (`/orders/{1500_char_id}` create or 2000-char `customer_name`): Oversized ID or unbounded string. -> **DENIED**.
 12. **Orphaned Waste Log** (`/waste_records/{wasteId}` create): Staff logs waste referencing non-existent `item_id: "fake_item"` or `quantity: 9999`. -> **DENIED**.

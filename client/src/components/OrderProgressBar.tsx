@@ -1,7 +1,6 @@
-// AI-assisted draft - reviewed by team
-// 4-step order progress indicator (Received -> Preparing -> Ready -> Collected) with cobalt & amber tracking.
+// 4-step order progress indicator (Received -> Preparing -> Ready -> Collected) with payment-pending and cancelled states.
 
-import { Check, XCircle } from 'lucide-react';
+import { AlertTriangle, Check, XCircle } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import type { OrderStatus } from '../lib/types';
 
@@ -56,6 +55,15 @@ export function OrderProgressBar({ status }: { status: OrderStatus }) {
       <div className="flex items-center gap-2 py-2.5 px-3.5 rounded-xl border border-[#C03B2B]/30 bg-[#C03B2B]/5 text-sm font-semibold text-[#C03B2B]">
         <XCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
         <span>{t('statusCancelled')}</span>
+      </div>
+    );
+  }
+
+  if (status === 'pending_payment') {
+    return (
+      <div className="flex items-center gap-2 py-2.5 px-3.5 rounded-xl border border-[#E5A11E]/60 bg-[#FFF3D6] text-sm font-semibold text-[#9A630A]">
+        <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+        <span>{t('paymentPendingTitle')}</span>
       </div>
     );
   }

@@ -206,8 +206,25 @@
         },
         "status": {
           "type": "string",
-          "description": "Current order lifecycle status.",
-          "enum": ["received", "preparing", "ready", "collected", "cancelled"]
+          "description": "Current order lifecycle status. Online orders start at pending_payment until payment is confirmed.",
+          "enum": ["pending_payment", "received", "preparing", "ready", "collected", "cancelled"]
+        },
+        "payment_method": {
+          "type": "string",
+          "description": "Selected payment method for the order.",
+          "enum": ["upi", "card", "campus_wallet", "cash_counter"]
+        },
+        "payment_status": {
+          "type": "string",
+          "description": "Payment verification status (pending until paid).",
+          "enum": ["pending", "paid"]
+        },
+        "payment_ref": {
+          "type": "string",
+          "description": "Payment reference / UTR / receipt identifier once paid, or empty string while pending.",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_\\- ]*$"
         },
         "total_amount": {
           "type": "number",
@@ -250,6 +267,9 @@
         "notify_whatsapp",
         "order_type",
         "status",
+        "payment_method",
+        "payment_status",
+        "payment_ref",
         "total_amount",
         "order_date",
         "item_count",

@@ -1,9 +1,10 @@
 // Admin laptop interface coordinating date-filtered Firestore reports, menu management, Google Drive Picker, user roles, and CSV downloads.
 
-import { BarChart3, BookOpen, Users } from 'lucide-react';
+import { BarChart3, BookOpen, Landmark, Users } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { AdminDashboardTab } from '../components/AdminDashboardTab';
 import { AdminMenuTab } from '../components/AdminMenuTab';
+import { AdminPaymentsTab } from '../components/AdminPaymentsTab';
 import { AdminUsersTab } from '../components/AdminUsersTab';
 import { AppShell, type NavItem } from '../components/AppShell';
 import { useAuth } from '../context/AuthContext';
@@ -27,20 +28,40 @@ import {
   openGooglePicker,
   type PickedDriveFile,
 } from '../lib/googlePicker';
-import type { AdminReportData, MenuItem } from '../lib/types';
+import {
+  deleteMerchantQrImage,
+  fetchAdminPaymentLedger,
+  fetchPaymentConfig,
+  updateMerchantSettlementAccount,
+  uploadMerchantQrImage,
+} from '../lib/paymentClient';
+import type {
+  AdminPaymentLedgerResponse,
+  AdminReportData,
+  MenuItem,
+  MerchantSettlementAccount,
+  PaymentConfig,
+} from '../lib/types';
 
 const ALLOWED_DRIVE_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 
 interface AdminHomeProps {
   onLogout: () => void;
+  initialTab?: 'overview' | 'payments' | 'menu' | 'users';
 }
 
-export function AdminHome({ onLogout }: AdminHomeProps) {
+export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps) {
   const { user, getIdToken, authorizeGooglePicker, clearGoogleAccessToken } = useAuth();
   const { t } = useLanguage();
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'menu' | 'users'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'payments' | 'menu' | 'users'>(
+    initialTab
+  );
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayIsoDate());
   const [report, setReport] = useState<AdminReportData | null>(null);
   const [isReportLoading, setIsReportLoading] = useState(true);
@@ -57,6 +78,11 @@ export function AdminHome({ onLogout }: AdminHomeProps) {
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [isUsersLoading, setIsUsersLoading] = useState(true);
   const [usersError, setUsersError] = useState<string | null>(null);
+
+  const [paymentConfig, setPaymentConfig] = useState<PaymentConfig | null>(null);
+  const [paymentLedger, setPaymentLedger] = useState<AdminPaymentLedgerResponse | null>(null);
+  const [isPaymentsLoading, setIsPaymentsLoading] = useState(true);
+  const [paymentsError, setPaymentsError] = useState<string | null>(null);
 
   const loadReport = useCallback(
     async (dateStr: string) => {
@@ -102,6 +128,25 @@ export function AdminHome({ onLogout }: AdminHomeProps) {
     }
   }, [user, t]);
 
+  const loadPayments = useCallback(async () => {
+    if (!user) return;
+    setIsPaymentsLoading(true);
+    try {
+      const idToken = await getIdToken();
+      const [cfg, ledger] = await Promise.all([
+        fetchPaymentConfig(idToken),
+        fetchAdminPaymentLedger(idToken),
+      ]);
+      if (cfg) setPaymentConfig(cfg);
+      setPaymentLedger(ledger);
+      setPaymentsError(null);
+    } catch {
+      setPaymentsError(t('errorGeneric'));
+    } finally {
+      setIsPaymentsLoading(false);
+    }
+  }, [user, getIdToken, t]);
+
   useEffect(() => {
     void loadReport(selectedDate);
   }, [loadReport, selectedDate]);
@@ -109,7 +154,8 @@ export function AdminHome({ onLogout }: AdminHomeProps) {
   useEffect(() => {
     void loadMenu();
     void loadUsers();
-  }, [loadMenu, loadUsers]);
+    void loadPayments();
+  }, [loadMenu, loadUsers, loadPayments]);
 
   async function handleSeedMenu() {
     if (!user) return;
@@ -306,8 +352,59 @@ export function AdminHome({ onLogout }: AdminHomeProps) {
     }
   }
 
+  async function handleSaveMerchantAccount(
+    account: Omit<MerchantSettlementAccount, 'configured_by_admin' | 'updated_at' | 'qr_image_path'>
+  ): Promise<boolean> {
+    if (!user) return false;
+    setPaymentsError(null);
+    try {
+      const idToken = await getIdToken();
+      if (!idToken) throw new Error('missing_token');
+      const updated = await updateMerchantSettlementAccount({ idToken, account });
+      setPaymentConfig((prev) =>
+        prev ? { ...prev, upiReady: Boolean(updated.upi_id), merchant: updated } : prev
+      );
+      setPaymentLedger((prev) => (prev ? { ...prev, merchant: updated } : prev));
+      return true;
+    } catch {
+      setPaymentsError(t('errorGeneric'));
+      return false;
+    }
+  }
+
+  async function handleUploadQrImage(file: File): Promise<boolean> {
+    if (!user) return false;
+    setPaymentsError(null);
+    try {
+      const idToken = await getIdToken();
+      if (!idToken) throw new Error('missing_token');
+      const updated = await uploadMerchantQrImage({ idToken, file });
+      setPaymentConfig((prev) => (prev ? { ...prev, merchant: updated } : prev));
+      setPaymentLedger((prev) => (prev ? { ...prev, merchant: updated } : prev));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function handleDeleteQrImage(): Promise<boolean> {
+    if (!user) return false;
+    setPaymentsError(null);
+    try {
+      const idToken = await getIdToken();
+      if (!idToken) throw new Error('missing_token');
+      const updated = await deleteMerchantQrImage(idToken);
+      setPaymentConfig((prev) => (prev ? { ...prev, merchant: updated } : prev));
+      setPaymentLedger((prev) => (prev ? { ...prev, merchant: updated } : prev));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   const navItems: NavItem[] = [
     { id: 'overview', label: t('navOverview'), icon: <BarChart3 className="w-4 h-4" aria-hidden="true" /> },
+    { id: 'payments', label: t('navPayments'), icon: <Landmark className="w-4 h-4" aria-hidden="true" /> },
     { id: 'menu', label: t('navMenuManage'), icon: <BookOpen className="w-4 h-4" aria-hidden="true" /> },
     { id: 'users', label: t('navUsers'), icon: <Users className="w-4 h-4" aria-hidden="true" /> },
   ];
@@ -316,7 +413,7 @@ export function AdminHome({ onLogout }: AdminHomeProps) {
     <AppShell
       navItems={navItems}
       activeTab={activeTab}
-      onTabChange={(tab) => setActiveTab(tab as 'overview' | 'menu' | 'users')}
+      onTabChange={(tab) => setActiveTab(tab as 'overview' | 'payments' | 'menu' | 'users')}
       onLogout={onLogout}
       variant="desktop-sidebar"
     >
@@ -333,6 +430,19 @@ export function AdminHome({ onLogout }: AdminHomeProps) {
           onDateChange={(nextDate) => setSelectedDate(nextDate)}
           onResetToday={() => setSelectedDate(getTodayIsoDate())}
           onExportCsv={handleExportCsv}
+        />
+      )}
+
+      {activeTab === 'payments' && (
+        <AdminPaymentsTab
+          paymentConfig={paymentConfig}
+          ledger={paymentLedger}
+          isLoading={isPaymentsLoading}
+          errorMessage={paymentsError}
+          onRefresh={() => void loadPayments()}
+          onSaveMerchantAccount={handleSaveMerchantAccount}
+          onUploadQrImage={handleUploadQrImage}
+          onDeleteQrImage={handleDeleteQrImage}
         />
       )}
 

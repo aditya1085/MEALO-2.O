@@ -6,7 +6,8 @@ import path from 'node:path';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import sharp from 'sharp';
-import { requireFirebaseVerifiedUser } from '../firebaseAuth.ts';
+import { requireFirebaseVerifiedUser, type AuthenticatedRequest } from '../firebaseAuth.ts';
+import { fetchCallerFirestoreRole } from '../paymentStore.ts';
 
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -32,6 +33,14 @@ export const adminRouter = Router();
 adminRouter.post(
   '/menu/upload-image',
   requireFirebaseVerifiedUser,
+  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    const role = await fetchCallerFirestoreRole(req);
+    if (role !== 'admin') {
+      res.status(403).json({ error: 'admin_only' });
+      return;
+    }
+    next();
+  },
   (req: Request, res: Response, next: NextFunction) => {
     upload.single('image')(req, res, (err: unknown) => {
       if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {

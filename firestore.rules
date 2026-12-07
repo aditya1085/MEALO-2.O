@@ -34,7 +34,11 @@ service cloud.firestore {
     }
 
     function isBootstrapAdmin() {
-      return isVerified() && request.auth.token.email == 'adityatripathi240815@acropolis.in';
+      return isVerified()
+        && request.auth.token.email in [
+          'adityatripathi8989@gmail.com',
+          'adityatripathi240815@acropolis.in'
+        ];
     }
 
     function hasUserRole(roleName) {
@@ -107,7 +111,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'order_number', 'user_id', 'customer_name', 'campus_id', 'notify_email', 'notify_whatsapp',
-          'order_type', 'status', 'total_amount', 'order_date', 'item_count', 'items_summary', 'createdAt', 'updatedAt'
+          'order_type', 'status', 'payment_method', 'payment_status', 'payment_ref',
+          'total_amount', 'order_date', 'item_count', 'items_summary', 'createdAt', 'updatedAt'
         ])
         && data.order_number is string && data.order_number.size() >= 2 && data.order_number.size() <= 24
         && data.order_number.matches('^[A-Z0-9-]+$')
@@ -129,7 +134,20 @@ service cloud.firestore {
           && data.notify_whatsapp.matches('^(|\\+[1-9]\\d{7,14})$')
         ))
         && data.order_type in ['online', 'walk_in']
-        && data.status in ['received', 'preparing', 'ready', 'collected', 'cancelled']
+        && data.status in ['pending_payment', 'received', 'preparing', 'ready', 'collected', 'cancelled']
+        && (!('payment_method' in data) || (
+          data.payment_method is string
+          && data.payment_method in ['razorpay', 'upi', 'card', 'campus_wallet', 'cash_counter']
+        ))
+        && (!('payment_status' in data) || (
+          data.payment_status is string
+          && data.payment_status in ['pending', 'paid']
+        ))
+        && (!('payment_ref' in data) || (
+          data.payment_ref is string
+          && data.payment_ref.size() <= 64
+          && data.payment_ref.matches('^[A-Za-z0-9_\\- ]*$')
+        ))
         && (data.total_amount is int || data.total_amount is float) && data.total_amount >= 0 && data.total_amount <= 500000
         && data.order_date is string && data.order_date.size() == 10 && data.order_date.matches('^\\d{4}-\\d{2}-\\d{2}$')
         && data.item_count is int && data.item_count >= 1 && data.item_count <= 250
@@ -230,6 +248,11 @@ service cloud.firestore {
             && incoming().role == existing().role
             && incoming().email_verified == existing().email_verified
             && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'campus_id', 'whatsapp_number', 'preferred_language', 'updatedAt']))
+          || (isBootstrapAdmin()
+            && request.auth.uid == userId
+            && incoming().role == 'admin'
+            && incoming().email_verified == existing().email_verified
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt']))
         );
       allow delete: if false;
     }
@@ -274,15 +297,36 @@ service cloud.firestore {
         && ('campus_id' in incoming())
         && ('notify_email' in incoming())
         && ('notify_whatsapp' in incoming())
-        && incoming().status == 'received'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && existsAfter(/databases/$(database)/documents/orders/$(orderId)/items/line_0)
         && (
+          // Online student order: either pending_payment or confirmed paid received order.
           (incoming().order_type == 'online'
-            && incoming().user_id == request.auth.uid
-            && (incoming().notify_email == request.auth.token.email || incoming().notify_email == ''))
-          || ((isStaff() || isAdmin()) && incoming().order_type == 'walk_in' && incoming().user_id == 'walk_in')
+            && (incoming().user_id == request.auth.uid || isStaff() || isAdmin())
+            && (incoming().notify_email == request.auth.token.email || incoming().notify_email == '' || isStaff() || isAdmin())
+            && (
+              (incoming().status == 'received'
+                && (!('payment_status' in incoming()) || incoming().payment_status == 'paid'))
+              || (incoming().status == 'pending_payment'
+                && ('payment_status' in incoming())
+                && incoming().payment_status == 'pending'
+                && ('payment_ref' in incoming())
+                && incoming().payment_ref == '')
+            ))
+          // Walk-in counter order created by Staff or Admin: either paid received or pending payment.
+          || ((isStaff() || isAdmin())
+            && incoming().order_type == 'walk_in'
+            && incoming().user_id == 'walk_in'
+            && (
+              (incoming().status == 'received'
+                && (!('payment_status' in incoming()) || incoming().payment_status == 'paid'))
+              || (incoming().status == 'pending_payment'
+                && ('payment_status' in incoming())
+                && incoming().payment_status == 'pending'
+                && ('payment_ref' in incoming())
+                && incoming().payment_ref == '')
+            ))
         );
       allow update: if isVerified()
         && isValidId(orderId)
@@ -297,17 +341,53 @@ service cloud.firestore {
         && incoming().items_summary == existing().items_summary
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
         && (
-          isAdmin()
+          // Action: Admin override on payment/status fields
+          (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'payment_status', 'payment_method', 'payment_ref', 'updatedAt'
+            ]))
+          // Action: Student confirms online payment (UPI / Card / Campus Wallet) -> confirms order to received
           || (existing().user_id == request.auth.uid
-            && existing().status == 'received'
-            && incoming().status == 'cancelled')
+            && existing().status == 'pending_payment'
+            && existing().payment_status == 'pending'
+            && ('payment_method' in incoming())
+            && ('payment_status' in incoming())
+            && ('payment_ref' in incoming())
+            && incoming().status == 'received'
+            && incoming().payment_status == 'paid'
+            && incoming().payment_method in ['upi', 'card', 'campus_wallet']
+            && incoming().payment_ref.size() >= 4
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'payment_status', 'payment_method', 'payment_ref', 'updatedAt'
+            ]))
+          // Action: Student cancels own pending_payment or received order
+          || (existing().user_id == request.auth.uid
+            && existing().status in ['pending_payment', 'received']
+            && incoming().status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          // Action: Staff confirms payment received for a pending_payment order (e.g. cash at counter or UPI check)
+          || (isStaff()
+            && existing().status == 'pending_payment'
+            && ('payment_method' in incoming())
+            && ('payment_status' in incoming())
+            && ('payment_ref' in incoming())
+            && incoming().status == 'received'
+            && incoming().payment_status == 'paid'
+            && incoming().payment_ref.size() >= 4
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'payment_status', 'payment_method', 'payment_ref', 'updatedAt'
+            ]))
+          // Action: Staff advances confirmed/paid orders forward or cancels active orders (cannot prepare unpaid orders)
           || (isStaff()
             && existing().status != 'collected'
             && existing().status != 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
             && (
-              (existing().status == 'received' && incoming().status in ['preparing', 'cancelled'])
+              (existing().status == 'pending_payment' && incoming().status == 'cancelled')
+              || (existing().status == 'received'
+                && (!('payment_status' in existing()) || existing().payment_status == 'paid')
+                && incoming().status in ['preparing', 'cancelled'])
               || (existing().status == 'preparing' && incoming().status in ['ready', 'cancelled'])
               || (existing().status == 'ready' && incoming().status in ['collected', 'cancelled'])
             ))

@@ -1,12 +1,17 @@
-// Main Express server entry point serving menu images, image upload API, and Vite frontend on port 3000.
+// Main Express server entry point serving menu & payment QR images, Direct UPI & pending order APIs, admin image uploads, and Vite frontend on port 3000.
 
-import 'dotenv/config';
+import dotenv from 'dotenv';
 import express from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { adminRouter } from './server/routes/adminRoutes.ts';
 import { notificationRouter } from './server/routes/notificationRoutes.ts';
+import { paymentRouter } from './server/routes/paymentRoutes.ts';
+import { pendingOrdersRouter } from './server/routes/pendingOrdersRoutes.ts';
+
+dotenv.config({ path: '.env.local' });
+dotenv.config();
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
@@ -29,13 +34,22 @@ async function startServer(): Promise<void> {
   app.use('/images/menu', (_req, res) => {
     res.status(404).end();
   });
+  app.use('/images/payment', express.static(path.resolve(process.cwd(), 'public', 'images', 'payment')));
+  app.use('/images/payment', (_req, res) => {
+    res.status(404).end();
+  });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      paymentMode: 'direct_upi',
+    });
   });
 
   app.use('/api/admin', adminRouter);
   app.use('/api/notifications', notificationRouter);
+  app.use('/api/payments', paymentRouter);
+  app.use('/api/pending-orders', pendingOrdersRouter);
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'not_found' });

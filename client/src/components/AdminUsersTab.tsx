@@ -72,7 +72,6 @@ export function AdminUsersTab({
                 <tr className="border-b border-[#E4DDD0] bg-[#FAF7F0] text-xs font-bold text-[#5A6275]">
                   <th className="py-3 px-4">{t('userColName')}</th>
                   <th className="py-3 px-4">{t('userColCampusId')}</th>
-                  <th className="py-3 px-4">{t('userColWhatsapp')}</th>
                   <th className="py-3 px-4">{t('userColEmail')}</th>
                   <th className="py-3 px-4">{t('userColStatus')}</th>
                   <th className="py-3 px-4">{t('userColLanguage')}</th>
@@ -95,9 +94,6 @@ export function AdminUsersTab({
                       </td>
                       <td className="py-3 px-4 font-semibold text-[#17378C] tabular-nums whitespace-nowrap">
                         {entry.campus_id || '—'}
-                      </td>
-                      <td className="py-3 px-4 text-[#5A6275] tabular-nums whitespace-nowrap">
-                        {entry.whatsapp_number || '—'}
                       </td>
                       <td className="py-3 px-4 text-[#5A6275] tabular-nums">{entry.email}</td>
                       <td className="py-3 px-4">

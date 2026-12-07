@@ -1,51 +1,313 @@
-// AI-assisted draft - reviewed by team
-// Student cart view with cobalt & warm paper receipt cards, Pay at pickup notice, and order confirmation screen.
+// Student cart & checkout with live Exact-Amount Direct UPI QR Scanner, verified Canteen Bank Details, Pay at Counter option, and confirmed receipt.
 
 import {
   AlertCircle,
+  AlertTriangle,
+  Banknote,
+  Building2,
+  CheckCircle2,
   ClipboardList,
   Minus,
   Plus,
-  ShoppingBag,
+  QrCode,
+  ShieldCheck,
   Trash2,
   UtensilsCrossed,
-  Wallet,
 } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
 import { useLanguage } from '../context/LanguageContext';
-import type { CartLine, OrderNotificationDelivery, OrderRecord } from '../lib/types';
+import { getPaymentMethodText } from '../lib/firestoreApi';
+import type {
+  CartLine,
+  MerchantSettlementAccount,
+  OrderNotificationDelivery,
+  OrderRecord,
+  PaymentConfig,
+} from '../lib/types';
 import { DigitalBillPanel } from './DigitalBillPanel';
 import { FoodImage } from './FoodImage';
+import { PaymentQrDisplay } from './PaymentQrDisplay';
 
 interface StudentCartTabProps {
   cartLines: CartLine[];
   totalAmount: number;
+  paymentConfig: PaymentConfig | null;
   isPlacing: boolean;
+  isConfirmingUpi: boolean;
   errorMessage: string | null;
-  confirmedOrder: OrderRecord | null;
-  confirmedDelivery?: OrderNotificationDelivery | null;
+  activeOrder: OrderRecord | null;
+  activeDelivery?: OrderNotificationDelivery | null;
   onChangeQuantity: (itemId: string, delta: number) => void;
   onRemoveItem: (itemId: string) => void;
-  onPlaceOrder: () => void;
+  onPlaceOrder: (params: { paymentMethod: 'upi' | 'cash_counter' }) => void;
+  onConfirmUpiPayment: (order: OrderRecord, utr: string) => void;
   onGoToMenu: () => void;
   onTrackOrder: () => void;
+}
+
+const UTR_CLEAN_RE = /[^A-Za-z0-9_-]/g;
+
+function SettlementAccountCard({
+  merchant,
+  upiReady,
+  heading,
+}: {
+  merchant: MerchantSettlementAccount;
+  upiReady: boolean;
+  heading: string;
+}) {
+  const { t } = useLanguage();
+  return (
+    <div className="rounded-2xl border border-[#17378C]/20 bg-[#F4F7FD] p-3.5 space-y-2 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 font-bold text-[#17378C]">
+          <Building2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{heading}</span>
+        </span>
+        {upiReady && (
+          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1B6B4A]">
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>{t('directUpiActiveLabel')}</span>
+          </span>
+        )}
+      </div>
+
+      <div className="border-t border-[#17378C]/10 pt-2 space-y-1">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-[#5A6275]">{t('accountHolderLabel')}</span>
+          <strong className="text-[#1B243B] text-right">{merchant.account_holder_name}</strong>
+        </div>
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-[#5A6275]">{t('bankDetailsLabel')}</span>
+          <span className="font-semibold text-[#1B243B] tabular-nums text-right">
+            {merchant.bank_name}
+            {merchant.branch_name ? ` (${merchant.branch_name})` : ''} · •••• {merchant.account_last4}
+          </span>
+        </div>
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-[#5A6275]">{t('ifscLabel')}</span>
+          <span className="font-semibold text-[#1B243B] tabular-nums">
+            {merchant.ifsc_code} ·{' '}
+            {merchant.account_type === 'savings' ? t('accountTypeSavings') : t('accountTypeCurrent')}
+          </span>
+        </div>
+        {merchant.upi_id && (
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-[#5A6275]">{t('counterUpiLabel')}</span>
+            <span className="font-semibold text-[#17378C] tabular-nums select-all">
+              {merchant.upi_id}
+            </span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export function StudentCartTab({
   cartLines,
   totalAmount,
+  paymentConfig,
   isPlacing,
+  isConfirmingUpi,
   errorMessage,
-  confirmedOrder,
-  confirmedDelivery,
+  activeOrder,
+  activeDelivery,
   onChangeQuantity,
   onRemoveItem,
   onPlaceOrder,
+  onConfirmUpiPayment,
   onGoToMenu,
   onTrackOrder,
 }: StudentCartTabProps) {
   const { language, t } = useLanguage();
+  const [selectedMethod, setSelectedMethod] = useState<'upi' | 'cash_counter'>('upi');
+  const [utrInput, setUtrInput] = useState('');
 
-  if (confirmedOrder) {
+  const upiReady = Boolean(paymentConfig?.upiReady);
+  const merchant = paymentConfig?.merchant ?? null;
+
+  function handleUtrSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!activeOrder) return;
+    const cleaned = utrInput.trim().replace(UTR_CLEAN_RE, '');
+    if (cleaned.length < 6) return;
+    onConfirmUpiPayment(activeOrder, cleaned);
+  }
+
+  // Step 2: Order reserved with Token #, waiting for Direct UPI payment confirmation or Counter Cash payment.
+  if (activeOrder && activeOrder.status === 'pending_payment') {
+    const isCounterOrder = activeOrder.payment_method === 'cash_counter';
+    const cleanUtr = utrInput.trim().replace(UTR_CLEAN_RE, '');
+
+    return (
+      <div key="payment-pending" className="space-y-6 mealo-page-fade">
+        <section className="bg-white border-2 border-[#E5A11E] rounded-3xl p-6 sm:p-8 shadow-[0_4px_18px_rgba(229,161,30,0.12)] space-y-6">
+          <div className="flex items-start gap-3.5">
+            <div className="w-10 h-10 rounded-full bg-[#FFF3D6] text-[#B77911] flex items-center justify-center shrink-0 mt-0.5">
+              <AlertTriangle className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div>
+              <h1 className="text-2xl font-bold text-[#1B243B]">{t('paymentPendingTitle')}</h1>
+              <p className="text-sm text-[#5A6275] mt-1">
+                {isCounterOrder ? t('paymentCashCounterPendingTitle') : t('paymentPendingHelper')}
+              </p>
+            </div>
+          </div>
+
+          {/* Token & Exact Payable Amount Header */}
+          <div className="bg-[#17378C] text-white rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <p className="text-xs font-medium text-white/75">{t('orderNumberLabel')}</p>
+              <p className="text-3xl font-bold text-white tabular-nums">#{activeOrder.order_number}</p>
+              <p className="text-xs font-bold text-[#E5A11E] mt-1">{t('orderNotConfirmedBadge')}</p>
+            </div>
+            <div className="text-right">
+              <p className="text-xs font-medium text-white/75">{t('cartTotalLabel')}</p>
+              <p className="text-2xl font-bold text-[#E5A11E] tabular-nums">
+                ₹{activeOrder.total_amount}
+              </p>
+              <p className="text-xs text-white/80 mt-1">
+                {getPaymentMethodText(activeOrder.payment_method, language)}
+              </p>
+            </div>
+          </div>
+
+          {errorMessage && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 p-3.5 rounded-2xl border border-[#C03B2B]/30 bg-[#C03B2B]/5 text-sm text-[#C03B2B]"
+            >
+              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
+              <span>{errorMessage}</span>
+            </div>
+          )}
+
+          {merchant && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-start">
+              {/* Exact-Amount UPI QR Scanner */}
+              <PaymentQrDisplay
+                merchant={merchant}
+                amount={activeOrder.total_amount}
+                orderNumber={activeOrder.order_number}
+              />
+
+              {/* Right column: UPI UTR confirmation or Counter Cash instructions */}
+              <div className="space-y-4">
+                {isCounterOrder ? (
+                  <div className="bg-[#FFF3D6] border border-[#E5A11E]/50 rounded-2xl p-4 space-y-2 text-sm text-[#9A630A]">
+                    <p className="font-bold flex items-center gap-1.5">
+                      <Banknote className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>{t('paymentCashCounterPendingTitle')}</span>
+                    </p>
+                    <p className="text-xs leading-relaxed">
+                      {t('paymentCashCounterPendingHelper').replace(
+                        '#',
+                        `#${activeOrder.order_number}`
+                      )}
+                    </p>
+                  </div>
+                ) : null}
+
+                {upiReady ? (
+                  <form
+                    onSubmit={handleUtrSubmit}
+                    className="bg-[#FAF7F0] border border-[#E4DDD0] rounded-2xl p-4 space-y-3"
+                  >
+                    <div className="flex items-start gap-2">
+                      <CheckCircle2
+                        className="w-4 h-4 text-[#1B6B4A] mt-0.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <div>
+                        <p className="text-sm font-bold text-[#17378C]">
+                          {isCounterOrder ? t('upiSwitchPayNowHeading') : t('upiConfirmStepTitle')}
+                        </p>
+                        <p className="text-xs text-[#5A6275] mt-0.5 leading-relaxed">
+                          {t('upiConfirmStepHelper')}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="checkout-upi-utr"
+                        className="block text-xs font-bold text-[#1B243B] mb-1"
+                      >
+                        {t('upiUtrInputLabel')}
+                      </label>
+                      <input
+                        id="checkout-upi-utr"
+                        type="text"
+                        required
+                        minLength={6}
+                        maxLength={35}
+                        value={utrInput}
+                        onChange={(e) => setUtrInput(e.target.value.replace(UTR_CLEAN_RE, ''))}
+                        placeholder={t('upiUtrPlaceholder')}
+                        className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-white border border-[#E4DDD0] rounded-xl text-[#1B243B] placeholder:text-[#5A6275]/60 focus:outline-none focus:border-[#17378C] tabular-nums"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={isConfirmingUpi || cleanUtr.length < 6}
+                      className="w-full min-h-[48px] px-5 py-2.5 rounded-full bg-[#1B6B4A] hover:bg-[#15563B] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                      <span>
+                        {isConfirmingUpi
+                          ? t('confirmingUpiPayment')
+                          : `${t('confirmUpiPaymentButton')}₹${activeOrder.total_amount}`}
+                      </span>
+                    </button>
+                  </form>
+                ) : (
+                  <div className="rounded-2xl border border-[#E5A11E]/50 bg-[#FFF9ED] px-4 py-3 text-xs text-[#9A630A]">
+                    {t('upiNotConfiguredNotice')}
+                  </div>
+                )}
+
+                <SettlementAccountCard
+                  merchant={merchant}
+                  upiReady={upiReady}
+                  heading={t('payingToHeading')}
+                />
+              </div>
+            </div>
+          )}
+
+          <DigitalBillPanel
+            order={activeOrder}
+            delivery={activeDelivery}
+            merchant={merchant}
+          />
+
+          <div className="flex flex-col sm:flex-row gap-3 pt-1">
+            <button
+              type="button"
+              onClick={onTrackOrder}
+              className="flex-1 min-h-[46px] px-5 py-2.5 rounded-full bg-[#17378C] hover:bg-[#10286B] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <ClipboardList className="w-4 h-4" aria-hidden="true" />
+              <span>{t('trackOrderButton')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onGoToMenu}
+              className="min-h-[46px] px-5 py-2.5 rounded-full border border-[#E4DDD0] bg-[#FAF7F0] hover:bg-[#E9EFFB] text-[#17378C] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <UtensilsCrossed className="w-4 h-4" aria-hidden="true" />
+              <span>{t('orderMoreButton')}</span>
+            </button>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  // Step 3: Payment Confirmed & Order Sent to Kitchen!
+  if (activeOrder) {
     return (
       <div key="confirmed" className="space-y-6 mealo-page-fade">
         <section className="bg-white border border-[#E4DDD0] rounded-3xl p-6 sm:p-8 shadow-[0_2px_10px_rgba(23,55,140,0.05)] space-y-6">
@@ -72,25 +334,34 @@ export function StudentCartTab({
             </svg>
             <div>
               <h1 className="text-2xl font-bold text-[#17378C]">{t('orderConfirmedTitle')}</h1>
-              <p className="text-sm text-[#5A6275] mt-1">{t('orderConfirmedHelper')}</p>
+              <p className="text-sm text-[#5A6275] mt-1">{t('paymentConfirmedSuccessNotice')}</p>
             </div>
           </div>
 
           <div className="bg-[#17378C] text-white rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
             <div>
               <p className="text-xs font-medium text-white/75">{t('orderNumberLabel')}</p>
-              <p className="text-3xl font-bold text-white tabular-nums">#{confirmedOrder.order_number}</p>
+              <p className="text-3xl font-bold text-white tabular-nums">#{activeOrder.order_number}</p>
             </div>
             <div className="text-right">
               <p className="text-xs font-medium text-white/75">{t('cartTotalLabel')}</p>
-              <p className="text-2xl font-bold text-[#E5A11E] tabular-nums">₹{confirmedOrder.total_amount}</p>
+              <p className="text-2xl font-bold text-[#E5A11E] tabular-nums">
+                ₹{activeOrder.total_amount}
+              </p>
+              <p className="text-xs text-[#DCF0E6] mt-0.5">
+                {t('paymentStatusPaid')} · {getPaymentMethodText(activeOrder.payment_method, language)}
+              </p>
             </div>
           </div>
 
-          <DigitalBillPanel order={confirmedOrder} delivery={confirmedDelivery} />
+          <DigitalBillPanel
+            order={activeOrder}
+            delivery={activeDelivery}
+            merchant={merchant}
+          />
 
           <div className="space-y-3 border-t border-[#E4DDD0] pt-4">
-            {confirmedOrder.items.map((line) => {
+            {activeOrder.items.map((line) => {
               const displayName = language === 'hi' ? line.name_hi : line.name_en;
               return (
                 <div key={line.id} className="flex items-center justify-between gap-3 text-sm">
@@ -108,13 +379,6 @@ export function StudentCartTab({
                 </div>
               );
             })}
-          </div>
-
-          <div className="flex items-center gap-2 text-sm text-[#5A6275] border-t border-[#E4DDD0] pt-4">
-            <Wallet className="w-4 h-4 text-[#17378C] shrink-0" aria-hidden="true" />
-            <span>
-              {t('paymentModeLabel')}: <strong className="text-[#1B243B]">{t('payAtPickup')}</strong>
-            </span>
           </div>
 
           <div className="flex flex-col sm:flex-row gap-3 pt-1">
@@ -139,6 +403,10 @@ export function StudentCartTab({
       </div>
     );
   }
+
+  // Step 1: Cart Review, Live Exact-Amount UPI QR Scanner, and Pay via UPI vs Pay at Counter Selection
+  const primaryDisabled =
+    isPlacing || isConfirmingUpi || (selectedMethod === 'upi' && !upiReady);
 
   return (
     <div key="cart" className="space-y-6 mealo-page-fade">
@@ -170,21 +438,27 @@ export function StudentCartTab({
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Cart Items */}
-          <div className="lg:col-span-2 bg-white border border-[#E4DDD0] rounded-3xl divide-y divide-[#E4DDD0]">
+          <div className="lg:col-span-7 bg-white border border-[#E4DDD0] rounded-3xl divide-y divide-[#E4DDD0]">
             {cartLines.map(({ item, quantity }) => {
               const displayName = language === 'hi' ? item.name_hi : item.name_en;
               return (
-                <div key={item.id} className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div
+                  key={item.id}
+                  className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                >
                   <div className="flex items-center gap-3.5 min-w-0">
                     <div className="w-16 shrink-0">
                       <FoodImage src={item.image_path} alt={displayName} compact />
                     </div>
                     <div className="min-w-0">
-                      <h2 className="text-base font-semibold text-[#1B243B] truncate">{displayName}</h2>
+                      <h2 className="text-base font-semibold text-[#1B243B] truncate">
+                        {displayName}
+                      </h2>
                       <p className="text-xs text-[#5A6275] tabular-nums mt-0.5">
-                        ₹{item.price} × {quantity} = <strong className="text-[#17378C]">₹{item.price * quantity}</strong>
+                        ₹{item.price} × {quantity} ={' '}
+                        <strong className="text-[#17378C]">₹{item.price * quantity}</strong>
                       </p>
                     </div>
                   </div>
@@ -229,29 +503,113 @@ export function StudentCartTab({
             })}
           </div>
 
-          {/* Summary & Checkout Card */}
-          <aside className="bg-white border border-[#E4DDD0] rounded-3xl p-5 sm:p-6 space-y-4">
+          {/* Checkout Summary, Live Direct UPI QR Scanner, and Payment Method */}
+          <aside className="lg:col-span-5 bg-white border border-[#E4DDD0] rounded-3xl p-5 sm:p-6 space-y-5">
             <div className="flex items-center justify-between border-b border-[#E4DDD0] pb-3.5">
               <span className="text-sm font-medium text-[#5A6275]">{t('cartTotalLabel')}</span>
               <span className="text-2xl font-bold text-[#17378C] tabular-nums">₹{totalAmount}</span>
             </div>
 
-            <div className="bg-[#E9EFFB] border border-[#CFD9F2] rounded-2xl p-3.5 flex items-start gap-2.5">
-              <Wallet className="w-4 h-4 text-[#17378C] mt-0.5 shrink-0" aria-hidden="true" />
-              <div className="text-xs">
-                <p className="text-[#5A6275]">{t('paymentModeLabel')}</p>
-                <p className="font-semibold text-[#17378C] text-sm">{t('payAtPickup')}</p>
+            {/* Payment Method Selector */}
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-[#17378C]">{t('paymentMethodTitle')}</p>
+              <div className="space-y-2" role="radiogroup" aria-label={t('paymentMethodTitle')}>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={selectedMethod === 'upi'}
+                  onClick={() => setSelectedMethod('upi')}
+                  className={`w-full text-left rounded-2xl border p-3.5 flex items-start gap-2.5 transition-colors cursor-pointer ${
+                    selectedMethod === 'upi'
+                      ? 'bg-[#E9EFFB] border-[#17378C] text-[#17378C]'
+                      : 'bg-[#FAF7F0] border-[#E4DDD0] text-[#1B243B] hover:bg-[#E9EFFB]/50'
+                  }`}
+                >
+                  <QrCode className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-bold leading-tight">
+                      {t('paymentMethodDirectUpi')}
+                    </span>
+                    <span className="block text-[11px] text-[#5A6275] mt-0.5">
+                      {t('paymentMethodDirectUpiDesc')}
+                    </span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={selectedMethod === 'cash_counter'}
+                  onClick={() => setSelectedMethod('cash_counter')}
+                  className={`w-full text-left rounded-2xl border p-3.5 flex items-start gap-2.5 transition-colors cursor-pointer ${
+                    selectedMethod === 'cash_counter'
+                      ? 'bg-[#E9EFFB] border-[#17378C] text-[#17378C]'
+                      : 'bg-[#FAF7F0] border-[#E4DDD0] text-[#1B243B] hover:bg-[#E9EFFB]/50'
+                  }`}
+                >
+                  <Banknote className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-bold leading-tight">
+                      {t('paymentMethodCashCounter')}
+                    </span>
+                    <span className="block text-[11px] text-[#5A6275] mt-0.5">
+                      {t('paymentMethodCashCounterDesc')}
+                    </span>
+                  </span>
+                </button>
               </div>
+            </div>
+
+            {/* Live Exact-Amount UPI QR Code right on the Checkout page */}
+            {selectedMethod === 'upi' && merchant && (
+              <PaymentQrDisplay merchant={merchant} amount={totalAmount} compact />
+            )}
+
+            {selectedMethod === 'upi' && !upiReady && (
+              <div className="bg-[#FFF9ED] border border-[#E5A11E]/50 rounded-2xl p-3 flex items-start gap-2 text-xs text-[#9A630A]">
+                <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
+                <p className="leading-snug">{t('upiNotConfiguredNotice')}</p>
+              </div>
+            )}
+
+            {merchant && (
+              <SettlementAccountCard
+                merchant={merchant}
+                upiReady={upiReady}
+                heading={t('payingToHeading')}
+              />
+            )}
+
+            <div className="bg-[#FAF7F0] border border-[#E4DDD0] rounded-2xl p-3 flex items-start gap-2 text-xs text-[#5A6275]">
+              <ShieldCheck className="w-4 h-4 mt-0.5 text-[#17378C] shrink-0" aria-hidden="true" />
+              <p className="leading-snug">{t('paymentGateNotice')}</p>
             </div>
 
             <button
               type="button"
-              disabled={isPlacing}
-              onClick={onPlaceOrder}
-              className="w-full min-h-[48px] px-5 py-2.5 rounded-full bg-[#17378C] hover:bg-[#10286B] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              disabled={primaryDisabled}
+              onClick={() => {
+                setUtrInput('');
+                onPlaceOrder({ paymentMethod: selectedMethod });
+              }}
+              className={`w-full min-h-[50px] px-5 py-2.5 rounded-full disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed ${
+                selectedMethod === 'upi'
+                  ? 'bg-[#1B6B4A] hover:bg-[#15563B]'
+                  : 'bg-[#17378C] hover:bg-[#10286B]'
+              }`}
             >
-              <ShoppingBag className="w-4 h-4" aria-hidden="true" />
-              <span>{isPlacing ? t('placingOrder') : t('placeOrderButton')}</span>
+              {selectedMethod === 'upi' ? (
+                <QrCode className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <Banknote className="w-4 h-4" aria-hidden="true" />
+              )}
+              <span>
+                {isPlacing
+                  ? t('placingOrder')
+                  : selectedMethod === 'upi'
+                    ? `${t('proceedDirectUpiButton')}₹${totalAmount}`
+                    : t('reservePayAtCounterButton')}
+              </span>
             </button>
           </aside>
         </div>

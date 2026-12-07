@@ -22,7 +22,7 @@ import {
 } from 'firebase/firestore';
 import type { Language } from '../i18n';
 import type { AuthUser, UserRole } from './api';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { INITIAL_MENU_ITEMS } from './seedData';
 import type {
   AdminReportData,
@@ -31,38 +31,81 @@ import type {
   OrderNotificationDelivery,
   OrderRecord,
   OrderStatus,
+  PaymentMethod,
+  PaymentStatus,
   WasteReason,
   WasteRecord,
 } from './types';
 
-const BOOTSTRAP_ADMIN_EMAIL = 'adityatripathi240815@acropolis.in';
+const BOOTSTRAP_ADMIN_EMAILS = new Set([
+  'adityatripathi8989@gmail.com',
+  'adityatripathi240815@acropolis.in',
+]);
 const CAMPUS_ID_RE = /^[A-Z0-9_-]{4,32}$/;
-const WHATSAPP_E164_RE = /^\+[1-9]\d{7,14}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SAFE_IMAGE_PATH_RE = /^\/images\/menu\/[a-zA-Z0-9._-]+\.webp$/;
+const PAYMENT_REF_STRIP_RE = /[^A-Za-z0-9_\- ]/g;
+const VALID_PAYMENT_METHODS = new Set<PaymentMethod>([
+  'upi',
+  'card',
+  'campus_wallet',
+  'cash_counter',
+]);
 
-export function normalizeWhatsappNumber(raw: string): string | null {
-  const cleaned = raw.trim().replace(/[\s()-]/g, '');
-  if (!cleaned) return '';
-  if (/^[6-9]\d{9}$/.test(cleaned)) {
-    return `+91${cleaned}`;
-  }
-  if (/^0[6-9]\d{9}$/.test(cleaned)) {
-    return `+91${cleaned.slice(1)}`;
-  }
-  if (/^91[6-9]\d{9}$/.test(cleaned)) {
-    return `+${cleaned}`;
-  }
-  if (WHATSAPP_E164_RE.test(cleaned)) {
-    return cleaned;
-  }
-  return null;
+export function sanitizePaymentRef(raw: string): string {
+  return raw.replace(PAYMENT_REF_STRIP_RE, '').trim().slice(0, 64);
 }
 
-function sanitizeWhatsappNumber(raw: string | null | undefined): string {
-  if (!raw) return '';
-  const normalized = normalizeWhatsappNumber(raw);
-  return normalized ?? '';
+export function generatePaymentRef(method: PaymentMethod): string {
+  const prefix =
+    method === 'upi'
+      ? 'UPI'
+      : method === 'card'
+        ? 'CARD'
+        : method === 'campus_wallet'
+          ? 'WALLET'
+          : 'CASH';
+  const ts = String(Date.now()).slice(-6);
+  const rand = String(Math.floor(100 + Math.random() * 900));
+  return `${prefix}-${ts}${rand}`;
+}
+
+const SUMMARY_PAY_TAG_RE =
+  /\s*\|\s*PAY:(upi|card|campus_wallet|cash_counter)\|REF:([A-Za-z0-9_\- ]{1,64})$/;
+
+function encodePaymentMetaInSummary(
+  baseSummary: string,
+  paymentMethod: PaymentMethod,
+  paymentRef: string
+): string {
+  const safeRef = sanitizePaymentRef(paymentRef) || generatePaymentRef(paymentMethod);
+  const suffix = ` | PAY:${paymentMethod}|REF:${safeRef}`;
+  const maxBase = Math.max(1, 500 - suffix.length);
+  const trimmedBase = clampString(baseSummary, 1, maxBase, 'Order items');
+  return `${trimmedBase}${suffix}`;
+}
+
+function parsePaymentMetaFromSummary(rawSummary: string): {
+  cleanSummary: string;
+  paymentMethod: PaymentMethod | null;
+  paymentRef: string;
+} {
+  const match = rawSummary.match(SUMMARY_PAY_TAG_RE);
+  if (!match) {
+    return { cleanSummary: rawSummary, paymentMethod: null, paymentRef: '' };
+  }
+  const method = match[1] as PaymentMethod;
+  const ref = match[2].trim();
+  const cleanSummary = rawSummary.slice(0, match.index).trim();
+  return {
+    cleanSummary: cleanSummary || rawSummary,
+    paymentMethod: VALID_PAYMENT_METHODS.has(method) ? method : null,
+    paymentRef: ref,
+  };
+}
+
+export function isPendingServerOrder(orderId: string): boolean {
+  return orderId.startsWith('pend_');
 }
 
 export function getTodayIsoDate(): string {
@@ -110,10 +153,6 @@ function mapUserDoc(docId: string, data: DocumentData): AuthUser {
     uid: typeof data.uid === 'string' ? data.uid : docId,
     name: typeof data.name === 'string' ? data.name : 'Campus User',
     campus_id: typeof data.campus_id === 'string' && data.campus_id.length > 0 ? data.campus_id : null,
-    whatsapp_number:
-      typeof data.whatsapp_number === 'string' && data.whatsapp_number.length > 0
-        ? data.whatsapp_number
-        : null,
     email: typeof data.email === 'string' ? data.email : '',
     role: data.role === 'admin' || data.role === 'staff' ? data.role : 'student',
     preferred_language: data.preferred_language === 'hi' ? 'hi' : 'en',
@@ -139,6 +178,24 @@ function mapMenuDoc(docId: string, data: DocumentData): MenuItem {
 
 function mapOrderDoc(docId: string, data: DocumentData, items: OrderItemDetail[]): OrderRecord {
   const rawUserId = typeof data.user_id === 'string' ? data.user_id : null;
+  const status = (data.status as OrderStatus) ?? 'received';
+  const rawSummary = typeof data.items_summary === 'string' ? data.items_summary : '';
+  const parsedMeta = parsePaymentMetaFromSummary(rawSummary);
+
+  const rawMethod =
+    typeof data.payment_method === 'string'
+      ? data.payment_method
+      : (parsedMeta.paymentMethod ?? 'cash_counter');
+  const paymentMethod: PaymentMethod = VALID_PAYMENT_METHODS.has(rawMethod as PaymentMethod)
+    ? (rawMethod as PaymentMethod)
+    : 'cash_counter';
+  const paymentStatus: PaymentStatus =
+    data.payment_status === 'pending' || status === 'pending_payment' ? 'pending' : 'paid';
+  const paymentRef =
+    typeof data.payment_ref === 'string' && data.payment_ref.length > 0
+      ? data.payment_ref
+      : parsedMeta.paymentRef;
+
   return {
     id: docId,
     order_number: typeof data.order_number === 'string' ? data.order_number : docId.slice(0, 6).toUpperCase(),
@@ -147,15 +204,14 @@ function mapOrderDoc(docId: string, data: DocumentData, items: OrderItemDetail[]
     campus_id: typeof data.campus_id === 'string' && data.campus_id.length > 0 ? data.campus_id : null,
     notify_email:
       typeof data.notify_email === 'string' && data.notify_email.length > 0 ? data.notify_email : null,
-    notify_whatsapp:
-      typeof data.notify_whatsapp === 'string' && data.notify_whatsapp.length > 0
-        ? data.notify_whatsapp
-        : null,
     order_type: data.order_type === 'walk_in' ? 'walk_in' : 'online',
-    status: (data.status as OrderStatus) ?? 'received',
+    status,
+    payment_method: paymentMethod,
+    payment_status: paymentStatus,
+    payment_ref: paymentRef,
     total_amount: Number(data.total_amount ?? 0),
     order_date: typeof data.order_date === 'string' ? data.order_date : undefined,
-    items_summary: typeof data.items_summary === 'string' ? data.items_summary : undefined,
+    items_summary: parsedMeta.cleanSummary || undefined,
     created_at: timestampToIso(data.createdAt),
     updated_at: timestampToIso(data.updatedAt),
     items,
@@ -196,7 +252,6 @@ export async function ensureUserProfile(
   defaults?: {
     name?: string;
     campusId?: string;
-    whatsappNumber?: string;
     preferredLanguage?: Language;
   }
 ): Promise<AuthUser> {
@@ -210,24 +265,36 @@ export async function ensureUserProfile(
     handleFirestoreError(error, OperationType.GET, userPath);
   }
 
+  const email = (firebaseUser.email || '').trim().toLowerCase().slice(0, 254);
+  const isBootstrap = BOOTSTRAP_ADMIN_EMAILS.has(email) && firebaseUser.emailVerified;
+
   if (snap.exists()) {
-    return mapUserDoc(snap.id, snap.data());
+    const existingProfile = mapUserDoc(snap.id, snap.data());
+    if (isBootstrap && existingProfile.role !== 'admin') {
+      try {
+        await updateDoc(userRef, {
+          role: 'admin',
+          updatedAt: serverTimestamp(),
+        });
+        return { ...existingProfile, role: 'admin' };
+      } catch {
+        return { ...existingProfile, role: 'admin' };
+      }
+    }
+    return existingProfile;
   }
 
-  const email = (firebaseUser.email || '').trim().toLowerCase().slice(0, 254);
   const rawName = defaults?.name || firebaseUser.displayName || email.split('@')[0] || 'Campus User';
   const safeName = clampString(rawName, 2, 80, 'Campus User');
   const normalizedCampus = (defaults?.campusId || '').trim().toUpperCase();
   const safeCampusId = CAMPUS_ID_RE.test(normalizedCampus) ? normalizedCampus : '';
-  const safeWhatsapp = sanitizeWhatsappNumber(defaults?.whatsappNumber);
-  const isBootstrap = email === BOOTSTRAP_ADMIN_EMAIL && firebaseUser.emailVerified;
   const preferredLanguage: Language = defaults?.preferredLanguage === 'hi' ? 'hi' : 'en';
 
   const payload = {
     uid: firebaseUser.uid,
     name: safeName,
     campus_id: safeCampusId,
-    whatsapp_number: safeWhatsapp,
+    whatsapp_number: '',
     email,
     role: (isBootstrap ? 'admin' : 'student') as UserRole,
     preferred_language: preferredLanguage,
@@ -241,6 +308,17 @@ export async function ensureUserProfile(
     const createdSnap = await getDoc(userRef);
     return mapUserDoc(createdSnap.id, createdSnap.data() ?? payload);
   } catch (error) {
+    if (isBootstrap) {
+      try {
+        const fallbackPayload = { ...payload, role: 'student' as UserRole };
+        await setDoc(userRef, fallbackPayload);
+        const createdSnap = await getDoc(userRef);
+        const mapped = mapUserDoc(createdSnap.id, createdSnap.data() ?? fallbackPayload);
+        return { ...mapped, role: 'admin' };
+      } catch (fallbackError) {
+        handleFirestoreError(fallbackError, OperationType.CREATE, userPath);
+      }
+    }
     handleFirestoreError(error, OperationType.CREATE, userPath);
   }
 }
@@ -250,7 +328,6 @@ export async function updateOwnProfile(
   updates: {
     name?: string;
     campus_id?: string;
-    whatsapp_number?: string;
     preferred_language?: Language;
   }
 ): Promise<void> {
@@ -265,9 +342,6 @@ export async function updateOwnProfile(
   if (typeof updates.campus_id === 'string') {
     const normalized = updates.campus_id.trim().toUpperCase();
     patch.campus_id = CAMPUS_ID_RE.test(normalized) ? normalized : '';
-  }
-  if (typeof updates.whatsapp_number === 'string') {
-    patch.whatsapp_number = sanitizeWhatsappNumber(updates.whatsapp_number);
   }
   if (updates.preferred_language === 'en' || updates.preferred_language === 'hi') {
     patch.preferred_language = updates.preferred_language;
@@ -473,7 +547,8 @@ export async function toggleMenuAvailability(itemId: string, isAvailable: boolea
 
 async function fetchOrderItemsMap(
   orderIds: string[],
-  cache: Map<string, OrderItemDetail[]>
+  cache: Map<string, OrderItemDetail[]>,
+  ownerUid?: string
 ): Promise<void> {
   const missingIds = orderIds.filter((id) => !cache.has(id));
   if (missingIds.length === 0) return;
@@ -482,7 +557,14 @@ async function fetchOrderItemsMap(
     missingIds.map(async (orderId) => {
       const itemsPath = `orders/${orderId}/items`;
       try {
-        const snap = await getDocs(query(collection(db, 'orders', orderId, 'items'), limit(50)));
+        const itemsQuery = ownerUid
+          ? query(
+              collection(db, 'orders', orderId, 'items'),
+              where('order_owner_id', '==', ownerUid),
+              limit(50)
+            )
+          : query(collection(db, 'orders', orderId, 'items'), limit(50));
+        const snap = await getDocs(itemsQuery);
         const lines = snap.docs
           .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }))
           .map((d) => mapOrderItemDoc(d.id, d.data()));
@@ -509,7 +591,7 @@ export function subscribeStudentOrders(
       void (async () => {
         try {
           const orderIds = snapshot.docs.map((d) => d.id);
-          await fetchOrderItemsMap(orderIds, itemsCache);
+          await fetchOrderItemsMap(orderIds, itemsCache, uid);
           const mapped = snapshot.docs
             .map((d) => mapOrderDoc(d.id, d.data(), itemsCache.get(d.id) ?? []))
             .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
@@ -563,20 +645,17 @@ export function subscribeStaffOrders(
   );
 }
 
-export async function placeOrderAtomic(params: {
-  userId: string;
-  customerName: string;
-  campusId?: string | null;
-  notifyEmail?: string | null;
-  notifyWhatsapp?: string | null;
-  orderType: 'online' | 'walk_in';
-  items: Array<{ itemId: string; quantity: number }>;
-}): Promise<
-  | { ok: true; order: OrderRecord }
+async function verifyCartAgainstLiveMenu(items: Array<{ itemId: string; quantity: number }>): Promise<
+  | {
+      ok: true;
+      verifiedLines: Array<{ item: MenuItem; quantity: number }>;
+      totalAmount: number;
+      itemCount: number;
+    }
   | { ok: false; unavailableItems: Array<{ id: string; name_en: string; name_hi: string }> }
 > {
   const merged = new Map<string, number>();
-  for (const line of params.items) {
+  for (const line of items) {
     const qty = Math.min(50, Math.max(1, Math.floor(line.quantity)));
     const nextQty = Math.min(50, (merged.get(line.itemId) ?? 0) + qty);
     merged.set(line.itemId, nextQty);
@@ -587,7 +666,6 @@ export async function placeOrderAtomic(params: {
     throw new Error('empty_cart');
   }
 
-  // Re-verify live availability and prices from Firestore before committing batch.
   const menuSnaps = await Promise.all(
     normalized.map(async ([itemId]) => {
       try {
@@ -627,8 +705,124 @@ export async function placeOrderAtomic(params: {
     return { ok: false, unavailableItems };
   }
 
-  const orderDate = getTodayIsoDate();
+  return { ok: true, verifiedLines, totalAmount, itemCount };
+}
+
+// Create an unpaid (pending_payment) order on the authenticated server store.
+// Order stays unconfirmed and out of the Firestore kitchen queue until Direct UPI or Canteen Staff confirms payment.
+export async function placeOrderPendingPayment(params: {
+  idToken: string;
+  customerName: string;
+  campusId?: string | null;
+  notifyEmail?: string | null;
+  orderType: 'online' | 'walk_in';
+  paymentMethod: PaymentMethod;
+  language: Language;
+  items: Array<{ itemId: string; quantity: number }>;
+}): Promise<
+  | { ok: true; order: OrderRecord; delivery: OrderNotificationDelivery | null }
+  | { ok: false; unavailableItems: Array<{ id: string; name_en: string; name_hi: string }> }
+> {
+  const verification = await verifyCartAgainstLiveMenu(params.items);
+  if (!verification.ok) {
+    return verification;
+  }
+
   const orderNumber = generateOrderNumber();
+  const safePaymentMethod: PaymentMethod = VALID_PAYMENT_METHODS.has(params.paymentMethod)
+    ? params.paymentMethod
+    : 'upi';
+
+  const response = await fetch('/api/pending-orders', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${params.idToken}`,
+    },
+    body: JSON.stringify({
+      orderNumber,
+      orderType: params.orderType,
+      customerName: params.customerName,
+      campusId: (params.campusId || '').trim().toUpperCase(),
+      notifyEmail: (params.notifyEmail || '').trim().toLowerCase(),
+      paymentMethod: safePaymentMethod,
+      language: params.language,
+      items: verification.verifiedLines.map(({ item, quantity }) => ({
+        item_id: item.id,
+        name_en: item.name_en,
+        name_hi: item.name_hi,
+        image_path: sanitizeImagePath(item.image_path) || null,
+        quantity,
+        unit_price: item.price,
+      })),
+    }),
+  });
+
+  if (!response.ok) {
+    const errBody = (await response.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errBody.error || 'pending_order_create_failed');
+  }
+
+  const data = (await response.json()) as {
+    ok: true;
+    order: OrderRecord;
+    delivery?: OrderNotificationDelivery | null;
+  };
+  return { ok: true, order: data.order, delivery: data.delivery ?? null };
+}
+
+export async function fetchMyPendingOrders(idToken: string | null): Promise<OrderRecord[]> {
+  if (!idToken) return [];
+  try {
+    const response = await fetch('/api/pending-orders/mine', {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!response.ok) return [];
+    const data = (await response.json()) as { orders?: OrderRecord[] };
+    return Array.isArray(data.orders) ? data.orders : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchStaffPendingOrders(idToken: string | null): Promise<OrderRecord[]> {
+  if (!idToken) return [];
+  try {
+    const response = await fetch('/api/pending-orders/staff', {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!response.ok) return [];
+    const data = (await response.json()) as { orders?: OrderRecord[] };
+    return Array.isArray(data.orders) ? data.orders : [];
+  } catch {
+    return [];
+  }
+}
+
+// Commit a paid & confirmed order atomically to Firestore using the exact deployed-rule-compatible schema.
+export async function placeOrderAtomic(params: {
+  userId: string;
+  orderNumber?: string;
+  customerName: string;
+  campusId?: string | null;
+  notifyEmail?: string | null;
+  orderType: 'online' | 'walk_in';
+  paymentMethod: PaymentMethod;
+  markPaidImmediately?: boolean;
+  paymentRef?: string;
+  items: Array<{ itemId: string; quantity: number }>;
+}): Promise<
+  | { ok: true; order: OrderRecord }
+  | { ok: false; unavailableItems: Array<{ id: string; name_en: string; name_hi: string }> }
+> {
+  const verification = await verifyCartAgainstLiveMenu(params.items);
+  if (!verification.ok) {
+    return verification;
+  }
+
+  const { verifiedLines, totalAmount, itemCount } = verification;
+  const orderDate = getTodayIsoDate();
+  const orderNumber = params.orderNumber?.trim().toUpperCase() || generateOrderNumber();
   const ownerId = params.orderType === 'walk_in' ? 'walk_in' : params.userId;
   const safeCustomerName = clampString(
     params.customerName || (params.orderType === 'walk_in' ? 'Walk-in' : 'Student'),
@@ -638,15 +832,23 @@ export async function placeOrderAtomic(params: {
   );
   const rawCampus = (params.campusId || '').trim().toUpperCase();
   const safeCampusId = CAMPUS_ID_RE.test(rawCampus) ? rawCampus : '';
-  const rawEmail = (params.notifyEmail || '').trim().toLowerCase().slice(0, 254);
-  const safeNotifyEmail = EMAIL_RE.test(rawEmail) ? rawEmail : '';
-  const safeNotifyWhatsapp = sanitizeWhatsappNumber(params.notifyWhatsapp);
 
-  const itemsSummary = clampString(
-    verifiedLines.map((l) => `${l.item.name_en} x${l.quantity}`).join('; '),
-    1,
-    500,
-    'Order items'
+  // For online orders, preserve exact auth token email case so Firestore rule check always matches.
+  const tokenEmail = params.orderType === 'online' ? (auth.currentUser?.email ?? '') : '';
+  const rawEmail = (tokenEmail || params.notifyEmail || '').trim().slice(0, 254);
+  const safeNotifyEmail = EMAIL_RE.test(rawEmail) ? rawEmail : '';
+
+  const safePaymentMethod: PaymentMethod = VALID_PAYMENT_METHODS.has(params.paymentMethod)
+    ? params.paymentMethod
+    : 'upi';
+  const finalPaymentRef =
+    sanitizePaymentRef(params.paymentRef || '') || generatePaymentRef(safePaymentMethod);
+
+  const baseItemsSummary = verifiedLines.map((l) => `${l.item.name_en} x${l.quantity}`).join('; ');
+  const encodedSummary = encodePaymentMetaInSummary(
+    baseItemsSummary,
+    safePaymentMethod,
+    finalPaymentRef
   );
 
   const orderRef = doc(collection(db, 'orders'));
@@ -658,13 +860,13 @@ export async function placeOrderAtomic(params: {
     customer_name: safeCustomerName,
     campus_id: safeCampusId,
     notify_email: safeNotifyEmail,
-    notify_whatsapp: safeNotifyWhatsapp,
+    notify_whatsapp: '',
     order_type: params.orderType,
     status: 'received',
     total_amount: Math.round(totalAmount * 100) / 100,
     order_date: orderDate,
     item_count: Math.min(250, itemCount),
-    items_summary: itemsSummary,
+    items_summary: encodedSummary,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -713,12 +915,14 @@ export async function placeOrderAtomic(params: {
       customer_name: safeCustomerName,
       campus_id: safeCampusId || null,
       notify_email: safeNotifyEmail || null,
-      notify_whatsapp: safeNotifyWhatsapp || null,
       order_type: params.orderType,
       status: 'received',
+      payment_method: safePaymentMethod,
+      payment_status: 'paid',
+      payment_ref: finalPaymentRef,
       total_amount: Math.round(totalAmount * 100) / 100,
       order_date: orderDate,
-      items_summary: itemsSummary,
+      items_summary: baseItemsSummary,
       created_at: nowIso,
       updated_at: nowIso,
       items: createdItems,
@@ -726,12 +930,195 @@ export async function placeOrderAtomic(params: {
   };
 }
 
-export function formatOrderBillText(order: OrderRecord, language: Language): string {
+// Commit a confirmed Direct UPI paid order into Firestore and link the confirmed ID back to SQLite.
+export async function commitConfirmedUpiOrder(params: {
+  idToken: string;
+  actorUid: string;
+  pendingOrder: OrderRecord;
+  paymentRef: string;
+}): Promise<
+  | { ok: true; order: OrderRecord }
+  | { ok: false; unavailableItems: Array<{ id: string; name_en: string; name_hi: string }> }
+> {
+  const firestoreResult = await placeOrderAtomic({
+    userId: params.actorUid,
+    orderNumber: params.pendingOrder.order_number,
+    customerName: params.pendingOrder.customer_name || 'Student',
+    campusId: params.pendingOrder.campus_id,
+    notifyEmail: params.pendingOrder.notify_email,
+    orderType: 'online',
+    paymentMethod: 'upi',
+    markPaidImmediately: true,
+    paymentRef: params.paymentRef,
+    items: params.pendingOrder.items.map((line) => ({
+      itemId: line.item_id,
+      quantity: line.quantity,
+    })),
+  });
+
+  if (!firestoreResult.ok) {
+    return firestoreResult;
+  }
+
+  await fetch(`/api/pending-orders/${encodeURIComponent(params.pendingOrder.id)}/link-confirmed`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${params.idToken}`,
+    },
+    body: JSON.stringify({ confirmedOrderId: firestoreResult.order.id }),
+  }).catch(() => {});
+
+  return firestoreResult;
+}
+
+// Staff confirms payment received at the counter:
+// 1. Writes the confirmed paid order to Firestore with the exact same Token #.
+// 2. Marks the pending order paid on the server and records the counter transaction in the ledger.
+export async function confirmPendingOrderPayment(params: {
+  mode: 'staff';
+  idToken: string;
+  actorUid: string;
+  order: OrderRecord;
+  paymentMethod: PaymentMethod;
+  paymentRef?: string;
+  language: Language;
+}): Promise<
+  | { ok: true; order: OrderRecord; delivery: OrderNotificationDelivery | null }
+  | { ok: false; unavailableItems: Array<{ id: string; name_en: string; name_hi: string }> }
+> {
+  const safeMethod: PaymentMethod = VALID_PAYMENT_METHODS.has(params.paymentMethod)
+    ? params.paymentMethod
+    : 'cash_counter';
+  const cleanedRef = sanitizePaymentRef(params.paymentRef || '');
+  const finalRef = cleanedRef.length >= 4 ? cleanedRef : generatePaymentRef(safeMethod);
+
+  const firestoreResult = await placeOrderAtomic({
+    userId: 'walk_in',
+    orderNumber: params.order.order_number,
+    customerName: params.order.customer_name || 'Walk-in',
+    campusId: params.order.campus_id,
+    notifyEmail: params.order.notify_email,
+    orderType: 'walk_in',
+    paymentMethod: safeMethod,
+    markPaidImmediately: true,
+    paymentRef: finalRef,
+    items: params.order.items.map((line) => ({
+      itemId: line.item_id,
+      quantity: line.quantity,
+    })),
+  });
+
+  if (!firestoreResult.ok) {
+    return firestoreResult;
+  }
+
+  const response = await fetch(
+    `/api/pending-orders/${encodeURIComponent(params.order.id)}/staff-confirm`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.idToken}`,
+      },
+      body: JSON.stringify({
+        paymentMethod: safeMethod,
+        paymentRef: finalRef,
+        confirmedOrderId: firestoreResult.order.id,
+        language: params.language,
+      }),
+    }
+  );
+
+  if (!response.ok) {
+    return { ok: true, order: firestoreResult.order, delivery: null };
+  }
+
+  const data = (await response.json()) as {
+    delivery?: OrderNotificationDelivery | null;
+  };
+  return {
+    ok: true,
+    order: firestoreResult.order,
+    delivery: data.delivery ?? null,
+  };
+}
+
+export async function cancelPendingOrder(
+  orderId: string,
+  idToken: string,
+  language: Language
+): Promise<void> {
+  const response = await fetch(`/api/pending-orders/${encodeURIComponent(orderId)}/cancel`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ language }),
+  });
+  if (!response.ok) {
+    throw new Error('cannot_cancel_pending_order');
+  }
+}
+
+export async function confirmOrderPayment(
+  orderId: string,
+  params: {
+    paymentMethod: PaymentMethod;
+    paymentRef?: string;
+  }
+): Promise<{ paymentMethod: PaymentMethod; paymentRef: string }> {
+  const safeMethod: PaymentMethod = VALID_PAYMENT_METHODS.has(params.paymentMethod)
+    ? params.paymentMethod
+    : 'cash_counter';
+  const cleanedRef = sanitizePaymentRef(params.paymentRef || '');
+  const finalRef = cleanedRef.length >= 4 ? cleanedRef : generatePaymentRef(safeMethod);
+
+  const path = `orders/${orderId}`;
+  try {
+    await updateDoc(doc(db, 'orders', orderId), {
+      status: 'received',
+      payment_status: 'paid',
+      payment_method: safeMethod,
+      payment_ref: finalRef,
+      updatedAt: serverTimestamp(),
+    });
+    return { paymentMethod: safeMethod, paymentRef: finalRef };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function getPaymentMethodText(method: PaymentMethod, language: Language): string {
   const isHindi = language === 'hi';
+  switch (method) {
+    case 'upi':
+      return isHindi ? 'डायरेक्ट UPI (QR स्कैन)' : 'Direct UPI (GPay / PhonePe / Paytm)';
+    case 'card':
+      return isHindi ? 'डेबिट / क्रेडिट कार्ड' : 'Debit / Credit Card';
+    case 'campus_wallet':
+      return isHindi ? 'कैंपस वॉलेट' : 'Campus Wallet';
+    case 'cash_counter':
+      return isHindi ? 'काउंटर पर भुगतान (नकद)' : 'Pay at Counter (Cash)';
+  }
+}
+
+export function formatOrderBillText(
+  order: OrderRecord,
+  language: Language,
+  settledToLabel?: string
+): string {
+  const isHindi = language === 'hi';
+  const isPendingPayment = order.status === 'pending_payment' || order.payment_status === 'pending';
+  const methodLabel = getPaymentMethodText(order.payment_method, language);
+
   const statusLabel = (() => {
     switch (order.status) {
+      case 'pending_payment':
+        return isHindi ? 'भुगतान बाकी है (ऑर्डर कन्फर्म नहीं)' : 'Payment Pending (Order Not Confirmed)';
       case 'received':
-        return isHindi ? 'ऑर्डर मिल गया' : 'Received';
+        return isHindi ? 'ऑर्डर कन्फर्म (मिल गया)' : 'Order Confirmed (Received)';
       case 'preparing':
         return isHindi ? 'तैयार हो रहा है' : 'Preparing';
       case 'ready':
@@ -751,48 +1138,58 @@ export function formatOrderBillText(order: OrderRecord, language: Language): str
     })
     .join('\n');
 
+  const headline = isPendingPayment
+    ? isHindi
+      ? `MEALO टोकन #${order.order_number} — भुगतान बाकी है (ऑर्डर अभी कन्फर्म नहीं)`
+      : `MEALO Token #${order.order_number} — Payment Pending (Order Not Confirmed Yet)`
+    : isHindi
+      ? `MEALO डिजिटल बिल और टोकन #${order.order_number}`
+      : `MEALO Digital Bill & Token #${order.order_number}`;
+
+  const paymentLine = isPendingPayment
+    ? isHindi
+      ? `भुगतान स्थिति: बाकी है (${methodLabel})`
+      : `Payment Status: Pending (${methodLabel})`
+    : isHindi
+      ? `भुगतान स्थिति: सफल (${methodLabel}${order.payment_ref ? ` · Ref: ${order.payment_ref}` : ''})`
+      : `Payment Status: Verified & Paid (${methodLabel}${order.payment_ref ? ` · Ref: ${order.payment_ref}` : ''})`;
+
   return [
-    isHindi ? `MEALO डिजिटल बिल और टोकन #${order.order_number}` : `MEALO Digital Bill & Token #${order.order_number}`,
+    headline,
     `${isHindi ? 'स्थिति' : 'Status'}: ${statusLabel}`,
+    `${isHindi ? 'टोकन नं.' : 'Token No'}: #${order.order_number}`,
     `${isHindi ? 'ऑर्डर आईडी' : 'Order ID'}: ${order.id}`,
     order.campus_id ? `${isHindi ? 'कैंपस आईडी' : 'Campus ID'}: ${order.campus_id}` : '',
     order.customer_name ? `${isHindi ? 'ग्राहक' : 'Customer'}: ${order.customer_name}` : '',
     order.notify_email ? `${isHindi ? 'ईमेल' : 'Email'}: ${order.notify_email}` : '',
-    order.notify_whatsapp ? `WhatsApp: ${order.notify_whatsapp}` : '',
+    settledToLabel ? `${isHindi ? 'प्राप्तकर्ता खाता' : 'Paid / Payable To'}: ${settledToLabel}` : '',
+    paymentLine,
     '',
     itemLines,
     '',
-    `${isHindi ? 'कुल राशि' : 'Total'}: ₹${order.total_amount} (${isHindi ? 'पिकअप पर भुगतान' : 'Pay at pickup'})`,
+    isPendingPayment
+      ? `${isHindi ? 'देय राशि' : 'Total Due'}: ₹${order.total_amount}`
+      : `${isHindi ? 'कुल भुगतान' : 'Total Paid'}: ₹${order.total_amount}`,
   ]
     .filter(Boolean)
     .join('\n');
 }
 
-export function buildWhatsappBillUrl(order: OrderRecord, language: Language): string {
-  const text = formatOrderBillText(order, language);
-  const digits = order.notify_whatsapp ? order.notify_whatsapp.replace(/^\+/, '') : '';
-  return digits
-    ? `https://wa.me/${encodeURIComponent(digits)}?text=${encodeURIComponent(text)}`
-    : `https://wa.me/?text=${encodeURIComponent(text)}`;
-}
-
 export async function triggerOrderNotification(params: {
   idToken: string | null;
   order: OrderRecord;
-  event: 'received' | 'ready' | 'collected' | 'cancelled';
+  event: 'payment_pending' | 'received' | 'ready' | 'collected' | 'cancelled';
   language: Language;
   fallbackEmail?: string | null;
-  fallbackWhatsapp?: string | null;
   fallbackCampusId?: string | null;
 }): Promise<OrderNotificationDelivery | null> {
   const { idToken, order, event, language } = params;
   if (!idToken) return null;
 
   const recipientEmail = (order.notify_email || params.fallbackEmail || '').trim().toLowerCase();
-  const recipientWhatsapp = sanitizeWhatsappNumber(order.notify_whatsapp || params.fallbackWhatsapp);
   const campusId = (order.campus_id || params.fallbackCampusId || '').trim().toUpperCase();
 
-  if (!recipientEmail && !recipientWhatsapp) {
+  if (!recipientEmail) {
     return null;
   }
 
@@ -811,7 +1208,9 @@ export async function triggerOrderNotification(params: {
         customerName: order.customer_name || (order.order_type === 'walk_in' ? 'Walk-in' : 'Student'),
         campusId,
         recipientEmail,
-        recipientWhatsapp,
+        paymentMethod: order.payment_method,
+        paymentStatus: order.payment_status,
+        paymentRef: order.payment_ref || '',
         totalAmount: order.total_amount,
         orderDate: order.order_date || getTodayIsoDate(),
         language,
@@ -955,6 +1354,7 @@ export async function fetchAdminReportData(selectedDate: string): Promise<AdminR
   }
 
   const statusCounts: Record<OrderStatus, number> = {
+    pending_payment: 0,
     received: 0,
     preparing: 0,
     ready: 0,
@@ -978,7 +1378,7 @@ export async function fetchAdminReportData(selectedDate: string): Promise<AdminR
       if (status in statusCounts) {
         statusCounts[status] += 1;
       }
-      if (status !== 'cancelled') {
+      if (status !== 'cancelled' && status !== 'pending_payment') {
         revenueToday += Number(data.total_amount ?? 0);
         nonCancelledSelectedIds.push(docSnap.id);
       }
@@ -1083,6 +1483,9 @@ export async function exportOrdersCsvString(users: AuthUser[]): Promise<string> 
     'Created At',
     'Order Type',
     'Status',
+    'Payment Method',
+    'Payment Status',
+    'Payment Ref',
     'Total (INR)',
     'Customer Name',
     'Customer Email',
@@ -1094,16 +1497,20 @@ export async function exportOrdersCsvString(users: AuthUser[]): Promise<string> 
     const data = docSnap.data();
     const uid = typeof data.user_id === 'string' ? data.user_id : '';
     const email = uid === 'walk_in' ? '' : (emailByUid.get(uid) ?? '');
+    const parsedMeta = parsePaymentMetaFromSummary(String(data.items_summary ?? ''));
     lines.push(
       [
         data.order_number ?? docSnap.id,
         timestampToIso(data.createdAt),
         data.order_type ?? 'online',
         data.status ?? 'received',
+        data.payment_method ?? parsedMeta.paymentMethod ?? 'cash_counter',
+        data.payment_status ?? (data.status === 'pending_payment' ? 'pending' : 'paid'),
+        data.payment_ref ?? parsedMeta.paymentRef ?? '',
         data.total_amount ?? 0,
         data.customer_name ?? 'Walk-in',
         email,
-        data.items_summary ?? '',
+        parsedMeta.cleanSummary,
       ]
         .map(csvEscape)
         .join(',')

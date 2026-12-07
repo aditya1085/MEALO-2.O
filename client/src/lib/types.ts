@@ -1,7 +1,73 @@
-// Shared frontend TypeScript interfaces for menu items, cart lines, orders, waste logs, and admin reports.
+// Shared frontend TypeScript interfaces for menu items, cart lines, orders, Direct UPI payments, settlement accounts, waste logs, and admin reports.
 
-export type OrderStatus = 'received' | 'preparing' | 'ready' | 'collected' | 'cancelled';
+export type OrderStatus =
+  | 'pending_payment'
+  | 'received'
+  | 'preparing'
+  | 'ready'
+  | 'collected'
+  | 'cancelled';
+
+export type PaymentMethod = 'upi' | 'card' | 'campus_wallet' | 'cash_counter';
+export type PaymentStatus = 'pending' | 'paid';
 export type WasteReason = 'overcooked' | 'unsold' | 'expired' | 'spoiled' | 'other';
+
+export interface MerchantSettlementAccount {
+  business_name: string;
+  account_holder_name: string;
+  bank_name: string;
+  branch_name: string;
+  account_type: 'current' | 'savings';
+  account_last4: string;
+  ifsc_code: string;
+  upi_id: string;
+  qr_image_path: string;
+  support_email: string;
+  configured_by_admin: boolean;
+  updated_at: string;
+}
+
+export interface PaymentConfig {
+  upiReady: boolean;
+  merchant: MerchantSettlementAccount;
+}
+
+export interface PaymentTransactionRecord {
+  id: string;
+  pending_order_id: string;
+  confirmed_order_id: string;
+  order_number: string;
+  user_id: string;
+  customer_name: string;
+  campus_id: string;
+  amount: number;
+  currency: string;
+  payment_channel: 'upi' | 'counter';
+  payment_method: PaymentMethod;
+  instrument_detail: string;
+  payment_ref: string;
+  status: 'verified' | 'failed';
+  settled_to_name: string;
+  settled_to_bank: string;
+  settled_to_account_last4: string;
+  settled_to_ifsc: string;
+  settled_to_upi: string;
+  created_at: string;
+}
+
+export interface AdminPaymentLedgerResponse {
+  transactions: PaymentTransactionRecord[];
+  summary: {
+    upiTotal: number;
+    upiCount: number;
+    counterTotal: number;
+    counterCount: number;
+    totalVerifiedAmount: number;
+    pendingCount: number;
+    pendingAmount: number;
+  };
+  merchant: MerchantSettlementAccount;
+}
 
 export interface MenuItem {
   id: string;
@@ -35,8 +101,6 @@ export interface OrderItemDetail {
 export interface OrderNotificationDelivery {
   emailSent: boolean;
   emailConfigured: boolean;
-  whatsappSent: boolean;
-  whatsappConfigured: boolean;
 }
 
 export interface OrderRecord {
@@ -46,9 +110,11 @@ export interface OrderRecord {
   customer_name?: string | null;
   campus_id?: string | null;
   notify_email?: string | null;
-  notify_whatsapp?: string | null;
   order_type: 'online' | 'walk_in';
   status: OrderStatus;
+  payment_method: PaymentMethod;
+  payment_status: PaymentStatus;
+  payment_ref: string;
   total_amount: number;
   order_date?: string;
   items_summary?: string;

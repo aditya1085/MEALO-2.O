@@ -158,3 +158,46 @@ export interface AdminReportData {
     count: number;
   }>;
 }
+
+export type SupportTicketCategory =
+  | 'payment_upi'
+  | 'order_issue'
+  | 'food_quality'
+  | 'account'
+  | 'other';
+
+export type SupportTicketStatus = 'open' | 'in_progress' | 'resolved';
+
+export interface SupportTicketRecord {
+  id: string;
+  ticket_number: string;
+  user_id: string;
+  student_name: string;
+  campus_id: string | null;
+  category: SupportTicketCategory;
+  order_number: string | null;
+  subject: string;
+  message: string;
+  status: SupportTicketStatus;
+  staff_reply: string | null;
+  replied_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ReviewRecord {
+  id: string;
+  user_id: string;
+  student_name: string;
+  dish_id: string | null;
+  dish_name_en: string | null;
+  dish_name_hi: string | null;
+  order_number: string | null;
+  rating: number;
+  comment: string;
+  is_published: boolean;
+  staff_reply: string | null;
+  replied_by: string | null;
+  created_at: string;
+  updated_at: string;
+}

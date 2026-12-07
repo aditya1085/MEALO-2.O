@@ -4,6 +4,7 @@ import type { User } from 'firebase/auth';
 import {
   addDoc,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -33,6 +34,10 @@ import type {
   OrderStatus,
   PaymentMethod,
   PaymentStatus,
+  ReviewRecord,
+  SupportTicketCategory,
+  SupportTicketRecord,
+  SupportTicketStatus,
   WasteReason,
   WasteRecord,
 } from './types';
@@ -1561,4 +1566,348 @@ export async function exportWasteCsvString(): Promise<string> {
   }
 
   return lines.join('\n');
+}
+
+// --- Student Help Desk Tickets ---
+
+const ORDER_NUMBER_SAFE_RE = /^[A-Z0-9-]{2,24}$/;
+const DOC_ID_SAFE_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+const VALID_TICKET_CATEGORIES = new Set<SupportTicketCategory>([
+  'payment_upi',
+  'order_issue',
+  'food_quality',
+  'account',
+  'other',
+]);
+const VALID_TICKET_STATUSES = new Set<SupportTicketStatus>(['open', 'in_progress', 'resolved']);
+
+function generateTicketNumber(): string {
+  const timePart = String(Date.now()).slice(-4);
+  const randPart = String(Math.floor(10 + Math.random() * 90));
+  return `HD-${timePart}${randPart}`;
+}
+
+function mapSupportTicketDoc(docId: string, data: DocumentData): SupportTicketRecord {
+  const rawCategory = String(data.category ?? 'other') as SupportTicketCategory;
+  const rawStatus = String(data.status ?? 'open') as SupportTicketStatus;
+  return {
+    id: docId,
+    ticket_number:
+      typeof data.ticket_number === 'string' && data.ticket_number.length > 0
+        ? data.ticket_number
+        : `HD-${docId.slice(0, 5).toUpperCase()}`,
+    user_id: String(data.user_id ?? ''),
+    student_name: String(data.student_name ?? 'Student'),
+    campus_id: typeof data.campus_id === 'string' && data.campus_id.length > 0 ? data.campus_id : null,
+    category: VALID_TICKET_CATEGORIES.has(rawCategory) ? rawCategory : 'other',
+    order_number:
+      typeof data.order_number === 'string' && data.order_number.length > 0
+        ? data.order_number
+        : null,
+    subject: String(data.subject ?? ''),
+    message: String(data.message ?? ''),
+    status: VALID_TICKET_STATUSES.has(rawStatus) ? rawStatus : 'open',
+    staff_reply:
+      typeof data.staff_reply === 'string' && data.staff_reply.length > 0 ? data.staff_reply : null,
+    replied_by:
+      typeof data.replied_by === 'string' && data.replied_by.length > 0 ? data.replied_by : null,
+    created_at: timestampToIso(data.createdAt),
+    updated_at: timestampToIso(data.updatedAt),
+  };
+}
+
+export function subscribeStudentTickets(
+  uid: string,
+  onData: (tickets: SupportTicketRecord[]) => void,
+  onError: (err: unknown) => void
+): Unsubscribe {
+  const path = 'support_tickets';
+  const q = query(collection(db, 'support_tickets'), where('user_id', '==', uid), limit(50));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const mapped = snapshot.docs
+        .map((d) => mapSupportTicketDoc(d.id, d.data()))
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+      onData(mapped);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export function subscribeAllSupportTickets(
+  onData: (tickets: SupportTicketRecord[]) => void,
+  onError: (err: unknown) => void
+): Unsubscribe {
+  const path = 'support_tickets';
+  const q = query(collection(db, 'support_tickets'), orderBy('createdAt', 'desc'), limit(100));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const mapped = snapshot.docs.map((d) => mapSupportTicketDoc(d.id, d.data()));
+      onData(mapped);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export async function createSupportTicket(params: {
+  userId: string;
+  studentName: string;
+  campusId?: string | null;
+  category: SupportTicketCategory;
+  orderNumber?: string | null;
+  subject: string;
+  message: string;
+}): Promise<string> {
+  const path = 'support_tickets';
+  const safeSubject = params.subject.trim().slice(0, 120);
+  const safeMessage = params.message.trim().slice(0, 1000);
+  if (safeSubject.length < 3) {
+    throw new Error('invalid_ticket_subject');
+  }
+  if (safeMessage.length < 10) {
+    throw new Error('invalid_ticket_message');
+  }
+
+  const rawCampus = (params.campusId || '').trim().toUpperCase();
+  const safeCampusId = CAMPUS_ID_RE.test(rawCampus) ? rawCampus : '';
+  const rawOrderNum = (params.orderNumber || '').trim().toUpperCase().replace(/^#/, '');
+  const safeOrderNumber = ORDER_NUMBER_SAFE_RE.test(rawOrderNum) ? rawOrderNum : '';
+  const safeCategory: SupportTicketCategory = VALID_TICKET_CATEGORIES.has(params.category)
+    ? params.category
+    : 'other';
+  const ticketNumber = generateTicketNumber();
+
+  const payload = {
+    ticket_number: ticketNumber,
+    user_id: params.userId,
+    student_name: clampString(params.studentName, 1, 80, 'Student'),
+    campus_id: safeCampusId,
+    category: safeCategory,
+    order_number: safeOrderNumber,
+    subject: safeSubject,
+    message: safeMessage,
+    status: 'open' as SupportTicketStatus,
+    staff_reply: '',
+    replied_by: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await addDoc(collection(db, 'support_tickets'), payload);
+    return ticketNumber;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function resolveOwnSupportTicket(ticketId: string): Promise<void> {
+  const path = `support_tickets/${ticketId}`;
+  try {
+    await updateDoc(doc(db, 'support_tickets', ticketId), {
+      status: 'resolved',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateSupportTicketResponse(
+  ticketId: string,
+  params: {
+    status: SupportTicketStatus;
+    staffReply: string;
+    repliedBy: string;
+  }
+): Promise<void> {
+  const path = `support_tickets/${ticketId}`;
+  const safeStatus: SupportTicketStatus = VALID_TICKET_STATUSES.has(params.status)
+    ? params.status
+    : 'in_progress';
+  const safeReply = params.staffReply.trim().slice(0, 1000);
+  const safeReplier = safeReply ? clampString(params.repliedBy, 1, 80, 'Canteen Team') : '';
+
+  try {
+    await updateDoc(doc(db, 'support_tickets', ticketId), {
+      status: safeStatus,
+      staff_reply: safeReply,
+      replied_by: safeReplier,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// --- Student Reviews ---
+
+function mapReviewDoc(docId: string, data: DocumentData): ReviewRecord {
+  const rawRating = Math.round(Number(data.rating ?? 5));
+  return {
+    id: docId,
+    user_id: String(data.user_id ?? ''),
+    student_name: String(data.student_name ?? 'Student'),
+    dish_id: typeof data.dish_id === 'string' && data.dish_id.length > 0 ? data.dish_id : null,
+    dish_name_en:
+      typeof data.dish_name_en === 'string' && data.dish_name_en.length > 0 ? data.dish_name_en : null,
+    dish_name_hi:
+      typeof data.dish_name_hi === 'string' && data.dish_name_hi.length > 0 ? data.dish_name_hi : null,
+    order_number:
+      typeof data.order_number === 'string' && data.order_number.length > 0
+        ? data.order_number
+        : null,
+    rating: Math.max(1, Math.min(5, Number.isFinite(rawRating) ? rawRating : 5)),
+    comment: String(data.comment ?? ''),
+    is_published: data.is_published !== false,
+    staff_reply:
+      typeof data.staff_reply === 'string' && data.staff_reply.length > 0 ? data.staff_reply : null,
+    replied_by:
+      typeof data.replied_by === 'string' && data.replied_by.length > 0 ? data.replied_by : null,
+    created_at: timestampToIso(data.createdAt),
+    updated_at: timestampToIso(data.updatedAt),
+  };
+}
+
+export function subscribePublishedReviews(
+  onData: (reviews: ReviewRecord[]) => void,
+  onError: (err: unknown) => void
+): Unsubscribe {
+  const path = 'reviews';
+  const q = query(collection(db, 'reviews'), where('is_published', '==', true), limit(100));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const mapped = snapshot.docs
+        .map((d) => mapReviewDoc(d.id, d.data()))
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+      onData(mapped);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export function subscribeAllReviewsAdmin(
+  onData: (reviews: ReviewRecord[]) => void,
+  onError: (err: unknown) => void
+): Unsubscribe {
+  const path = 'reviews';
+  const q = query(collection(db, 'reviews'), orderBy('createdAt', 'desc'), limit(120));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const mapped = snapshot.docs.map((d) => mapReviewDoc(d.id, d.data()));
+      onData(mapped);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export async function createStudentReview(params: {
+  userId: string;
+  studentName: string;
+  dish?: MenuItem | null;
+  orderNumber?: string | null;
+  rating: number;
+  comment: string;
+}): Promise<void> {
+  const path = 'reviews';
+  const safeRating = Math.max(1, Math.min(5, Math.round(Number(params.rating))));
+  const safeComment = params.comment.trim().slice(0, 600);
+  if (safeComment.length < 5) {
+    throw new Error('invalid_review_comment');
+  }
+
+  const rawDishId = params.dish?.id?.trim() ?? '';
+  const safeDishId = DOC_ID_SAFE_RE.test(rawDishId) ? rawDishId : '';
+  const rawOrderNum = (params.orderNumber || '').trim().toUpperCase().replace(/^#/, '');
+  const safeOrderNumber = ORDER_NUMBER_SAFE_RE.test(rawOrderNum) ? rawOrderNum : '';
+
+  const payload = {
+    user_id: params.userId,
+    student_name: clampString(params.studentName, 1, 80, 'Student'),
+    dish_id: safeDishId,
+    dish_name_en: safeDishId ? clampString(params.dish?.name_en ?? '', 0, 100) : '',
+    dish_name_hi: safeDishId ? clampString(params.dish?.name_hi ?? '', 0, 100) : '',
+    order_number: safeOrderNumber,
+    rating: safeRating,
+    comment: safeComment,
+    is_published: true,
+    staff_reply: '',
+    replied_by: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await addDoc(collection(db, 'reviews'), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteStudentReview(reviewId: string): Promise<void> {
+  const path = `reviews/${reviewId}`;
+  try {
+    await deleteDoc(doc(db, 'reviews', reviewId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function replyToStudentReview(
+  reviewId: string,
+  params: {
+    staffReply: string;
+    repliedBy: string;
+    isPublished?: boolean;
+  }
+): Promise<void> {
+  const path = `reviews/${reviewId}`;
+  const safeReply = params.staffReply.trim().slice(0, 600);
+  const safeReplier = safeReply ? clampString(params.repliedBy, 1, 80, 'Canteen Team') : '';
+  const patch: Record<string, unknown> = {
+    staff_reply: safeReply,
+    replied_by: safeReplier,
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof params.isPublished === 'boolean') {
+    patch.is_published = params.isPublished;
+  }
+
+  try {
+    await updateDoc(doc(db, 'reviews', reviewId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }

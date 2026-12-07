@@ -1,10 +1,11 @@
 // Admin laptop interface coordinating date-filtered Firestore reports, menu management, Google Drive Picker, user roles, and CSV downloads.
 
-import { BarChart3, BookOpen, Landmark, Users } from 'lucide-react';
+import { BarChart3, BookOpen, Landmark, LifeBuoy, Users } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { AdminDashboardTab } from '../components/AdminDashboardTab';
 import { AdminMenuTab } from '../components/AdminMenuTab';
 import { AdminPaymentsTab } from '../components/AdminPaymentsTab';
+import { AdminSupportTab } from '../components/AdminSupportTab';
 import { AdminUsersTab } from '../components/AdminUsersTab';
 import { AppShell, type NavItem } from '../components/AppShell';
 import { useAuth } from '../context/AuthContext';
@@ -19,8 +20,12 @@ import {
   isMenuSeeded,
   listAllUsers,
   listMenuItems,
+  replyToStudentReview,
   seedInitialMenu,
+  subscribeAllReviewsAdmin,
+  subscribeAllSupportTickets,
   updateMenuItem,
+  updateSupportTicketResponse,
   updateUserRole,
 } from '../lib/firestoreApi';
 import {
@@ -41,6 +46,9 @@ import type {
   MenuItem,
   MerchantSettlementAccount,
   PaymentConfig,
+  ReviewRecord,
+  SupportTicketRecord,
+  SupportTicketStatus,
 } from '../lib/types';
 
 const ALLOWED_DRIVE_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -48,14 +56,14 @@ const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 
 interface AdminHomeProps {
   onLogout: () => void;
-  initialTab?: 'overview' | 'payments' | 'menu' | 'users';
+  initialTab?: 'overview' | 'payments' | 'menu' | 'users' | 'support';
 }
 
 export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps) {
   const { user, getIdToken, authorizeGooglePicker, clearGoogleAccessToken } = useAuth();
   const { t } = useLanguage();
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'payments' | 'menu' | 'users'>(
+  const [activeTab, setActiveTab] = useState<'overview' | 'payments' | 'menu' | 'users' | 'support'>(
     initialTab
   );
 
@@ -83,6 +91,11 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
   const [paymentLedger, setPaymentLedger] = useState<AdminPaymentLedgerResponse | null>(null);
   const [isPaymentsLoading, setIsPaymentsLoading] = useState(true);
   const [paymentsError, setPaymentsError] = useState<string | null>(null);
+
+  const [supportTickets, setSupportTickets] = useState<SupportTicketRecord[]>([]);
+  const [studentReviews, setStudentReviews] = useState<ReviewRecord[]>([]);
+  const [isSupportLoading, setIsSupportLoading] = useState(true);
+  const [supportError, setSupportError] = useState<string | null>(null);
 
   const loadReport = useCallback(
     async (dateStr: string) => {
@@ -156,6 +169,37 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
     void loadUsers();
     void loadPayments();
   }, [loadMenu, loadUsers, loadPayments]);
+
+  useEffect(() => {
+    if (!user) return;
+    setIsSupportLoading(true);
+    const unsubTickets = subscribeAllSupportTickets(
+      (list) => {
+        setSupportTickets(list);
+        setSupportError(null);
+        setIsSupportLoading(false);
+      },
+      () => {
+        setSupportError(t('errorGeneric'));
+        setIsSupportLoading(false);
+      }
+    );
+    const unsubReviews = subscribeAllReviewsAdmin(
+      (list) => {
+        setStudentReviews(list);
+        setSupportError(null);
+        setIsSupportLoading(false);
+      },
+      () => {
+        setSupportError(t('errorGeneric'));
+        setIsSupportLoading(false);
+      }
+    );
+    return () => {
+      unsubTickets();
+      unsubReviews();
+    };
+  }, [user, t]);
 
   async function handleSeedMenu() {
     if (!user) return;
@@ -402,18 +446,57 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
     }
   }
 
+  async function handleUpdateTicket(
+    ticketId: string,
+    payload: { status: SupportTicketStatus; staffReply: string }
+  ): Promise<boolean> {
+    if (!user) return false;
+    setSupportError(null);
+    try {
+      await updateSupportTicketResponse(ticketId, {
+        status: payload.status,
+        staffReply: payload.staffReply,
+        repliedBy: user.name,
+      });
+      return true;
+    } catch {
+      setSupportError(t('errorGeneric'));
+      return false;
+    }
+  }
+
+  async function handleUpdateReview(
+    reviewId: string,
+    payload: { staffReply: string; isPublished: boolean }
+  ): Promise<boolean> {
+    if (!user) return false;
+    setSupportError(null);
+    try {
+      await replyToStudentReview(reviewId, {
+        staffReply: payload.staffReply,
+        repliedBy: user.name,
+        isPublished: payload.isPublished,
+      });
+      return true;
+    } catch {
+      setSupportError(t('errorGeneric'));
+      return false;
+    }
+  }
+
   const navItems: NavItem[] = [
     { id: 'overview', label: t('navOverview'), icon: <BarChart3 className="w-4 h-4" aria-hidden="true" /> },
     { id: 'payments', label: t('navPayments'), icon: <Landmark className="w-4 h-4" aria-hidden="true" /> },
     { id: 'menu', label: t('navMenuManage'), icon: <BookOpen className="w-4 h-4" aria-hidden="true" /> },
     { id: 'users', label: t('navUsers'), icon: <Users className="w-4 h-4" aria-hidden="true" /> },
+    { id: 'support', label: t('navAdminSupport'), icon: <LifeBuoy className="w-4 h-4" aria-hidden="true" /> },
   ];
 
   return (
     <AppShell
       navItems={navItems}
       activeTab={activeTab}
-      onTabChange={(tab) => setActiveTab(tab as 'overview' | 'payments' | 'menu' | 'users')}
+      onTabChange={(tab) => setActiveTab(tab as 'overview' | 'payments' | 'menu' | 'users' | 'support')}
       onLogout={onLogout}
       variant="desktop-sidebar"
     >
@@ -467,6 +550,17 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
           isLoading={isUsersLoading}
           errorMessage={usersError}
           onChangeUserRole={handleChangeUserRole}
+        />
+      )}
+
+      {activeTab === 'support' && (
+        <AdminSupportTab
+          tickets={supportTickets}
+          reviews={studentReviews}
+          isLoading={isSupportLoading}
+          errorMessage={supportError}
+          onUpdateTicket={handleUpdateTicket}
+          onUpdateReview={handleUpdateReview}
         />
       )}
     </AppShell>

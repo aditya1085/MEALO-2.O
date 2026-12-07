@@ -206,6 +206,63 @@ service cloud.firestore {
         && data.seeded_at is timestamp;
     }
 
+    function isValidSupportTicket(data) {
+      return data.keys().hasAll([
+          'ticket_number', 'user_id', 'student_name', 'campus_id', 'category',
+          'order_number', 'subject', 'message', 'status', 'staff_reply', 'replied_by',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ticket_number', 'user_id', 'student_name', 'campus_id', 'category',
+          'order_number', 'subject', 'message', 'status', 'staff_reply', 'replied_by',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ticket_number is string && data.ticket_number.size() >= 3 && data.ticket_number.size() <= 24
+        && data.ticket_number.matches('^[A-Z0-9-]+$')
+        && isValidId(data.user_id)
+        && data.student_name is string && data.student_name.size() >= 1 && data.student_name.size() <= 80
+        && data.campus_id is string && data.campus_id.size() <= 32
+        && data.campus_id.matches('^(|[A-Z0-9_-]{4,32})$')
+        && data.category in ['payment_upi', 'order_issue', 'food_quality', 'account', 'other']
+        && data.order_number is string && data.order_number.size() <= 24
+        && data.order_number.matches('^(|[A-Z0-9-]{2,24})$')
+        && data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 120
+        && data.message is string && data.message.size() >= 10 && data.message.size() <= 1000
+        && data.status in ['open', 'in_progress', 'resolved']
+        && data.staff_reply is string && data.staff_reply.size() <= 1000
+        && data.replied_by is string && data.replied_by.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll([
+          'user_id', 'student_name', 'dish_id', 'dish_name_en', 'dish_name_hi',
+          'order_number', 'rating', 'comment', 'is_published', 'staff_reply', 'replied_by',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'user_id', 'student_name', 'dish_id', 'dish_name_en', 'dish_name_hi',
+          'order_number', 'rating', 'comment', 'is_published', 'staff_reply', 'replied_by',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.user_id)
+        && data.student_name is string && data.student_name.size() >= 1 && data.student_name.size() <= 80
+        && data.dish_id is string && data.dish_id.size() <= 128
+        && data.dish_id.matches('^(|[a-zA-Z0-9_\\-]+)$')
+        && data.dish_name_en is string && data.dish_name_en.size() <= 100
+        && data.dish_name_hi is string && data.dish_name_hi.size() <= 100
+        && data.order_number is string && data.order_number.size() <= 24
+        && data.order_number.matches('^(|[A-Z0-9-]{2,24})$')
+        && data.rating is int && data.rating >= 1 && data.rating <= 5
+        && data.comment is string && data.comment.size() >= 5 && data.comment.size() <= 600
+        && data.is_published is bool
+        && data.staff_reply is string && data.staff_reply.size() <= 600
+        && data.replied_by is string && data.replied_by.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Startup Connection Check ---
     match /test/connection {
       allow get: if isSignedIn();
@@ -447,6 +504,107 @@ service cloud.firestore {
         && incoming().seeded_by == request.auth.uid
         && incoming().seeded_at == request.time;
       allow update, delete: if false;
+    }
+
+    // --- Student Help Desk Tickets (Private to Author, Staff & Admin) ---
+    match /support_tickets/{ticketId} {
+      allow get: if isVerified()
+        && isValidId(ticketId)
+        && (existing().user_id == request.auth.uid || isStaff() || isAdmin());
+      allow list: if isVerified()
+        && (resource.data.user_id == request.auth.uid || isStaff() || isAdmin());
+      allow create: if isVerified()
+        && isValidId(ticketId)
+        && isValidSupportTicket(incoming())
+        && incoming().user_id == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().staff_reply == ''
+        && incoming().replied_by == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(ticketId)
+        && isValidSupportTicket(incoming())
+        && incoming().ticket_number == existing().ticket_number
+        && incoming().user_id == existing().user_id
+        && incoming().student_name == existing().student_name
+        && incoming().campus_id == existing().campus_id
+        && incoming().category == existing().category
+        && incoming().order_number == existing().order_number
+        && incoming().subject == existing().subject
+        && incoming().message == existing().message
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Admin updates ticket status or posts/edits official reply
+          (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'staff_reply', 'replied_by', 'updatedAt'
+            ]))
+          // Action: Staff updates non-resolved ticket status or posts reply
+          || (isStaff()
+            && existing().status != 'resolved'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'staff_reply', 'replied_by', 'updatedAt'
+            ]))
+          // Action: Student marks own non-resolved ticket as resolved
+          || (existing().user_id == request.auth.uid
+            && existing().status != 'resolved'
+            && incoming().status == 'resolved'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // --- Student Canteen & Dish Reviews ---
+    match /reviews/{reviewId} {
+      allow get: if isVerified()
+        && isValidId(reviewId)
+        && (existing().is_published == true || existing().user_id == request.auth.uid || isStaff() || isAdmin());
+      allow list: if isVerified()
+        && (resource.data.is_published == true || resource.data.user_id == request.auth.uid || isStaff() || isAdmin());
+      allow create: if isVerified()
+        && isValidId(reviewId)
+        && isValidReview(incoming())
+        && incoming().user_id == request.auth.uid
+        && incoming().is_published == true
+        && incoming().staff_reply == ''
+        && incoming().replied_by == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().dish_id == '' || exists(/databases/$(database)/documents/menu_items/$(incoming().dish_id)));
+      allow update: if isVerified()
+        && isValidId(reviewId)
+        && isValidReview(incoming())
+        && incoming().user_id == existing().user_id
+        && incoming().student_name == existing().student_name
+        && incoming().dish_id == existing().dish_id
+        && incoming().dish_name_en == existing().dish_name_en
+        && incoming().dish_name_hi == existing().dish_name_hi
+        && incoming().order_number == existing().order_number
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Admin replies to or moderates (publish/hide) a review
+          (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'is_published', 'staff_reply', 'replied_by', 'updatedAt'
+            ]))
+          // Action: Staff posts official canteen reply on a published review
+          || (isStaff()
+            && existing().is_published == true
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'staff_reply', 'replied_by', 'updatedAt'
+            ]))
+          // Action: Student edits their own rating or comment
+          || (existing().user_id == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'rating', 'comment', 'updatedAt'
+            ]))
+        );
+      allow delete: if isVerified()
+        && isValidId(reviewId)
+        && (existing().user_id == request.auth.uid || isAdmin());
     }
   }
 }

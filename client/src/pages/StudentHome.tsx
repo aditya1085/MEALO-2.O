@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ClipboardList,
   IdCard,
+  LifeBuoy,
   ShoppingBag,
   UtensilsCrossed,
   X,
@@ -12,6 +13,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { AppShell, type NavItem } from '../components/AppShell';
 import { StudentCartTab } from '../components/StudentCartTab';
+import { StudentHelpReviewsTab } from '../components/StudentHelpReviewsTab';
 import { StudentMenuTab } from '../components/StudentMenuTab';
 import { StudentOrdersTab } from '../components/StudentOrdersTab';
 import { useAuth } from '../context/AuthContext';
@@ -20,11 +22,17 @@ import {
   cancelOrder,
   cancelPendingOrder,
   commitConfirmedUpiOrder,
+  createStudentReview,
+  createSupportTicket,
+  deleteStudentReview,
   fetchMyPendingOrders,
   isPendingServerOrder,
   listMenuItems,
   placeOrderPendingPayment,
+  resolveOwnSupportTicket,
+  subscribePublishedReviews,
   subscribeStudentOrders,
+  subscribeStudentTickets,
   triggerOrderNotification,
 } from '../lib/firestoreApi';
 import { confirmDirectUpiPayment, fetchPaymentConfig } from '../lib/paymentClient';
@@ -35,6 +43,9 @@ import type {
   OrderRecord,
   OrderStatus,
   PaymentConfig,
+  ReviewRecord,
+  SupportTicketCategory,
+  SupportTicketRecord,
 } from '../lib/types';
 
 const GUIDE_DISMISSED_KEY = 'mealo_how_it_works_dismissed';
@@ -42,7 +53,7 @@ const CAMPUS_ID_RE = /^[A-Z0-9_-]{4,32}$/;
 
 interface StudentHomeProps {
   onLogout: () => void;
-  initialTab?: 'menu' | 'cart' | 'orders';
+  initialTab?: 'menu' | 'cart' | 'orders' | 'help';
   trackedOrderNumber?: string | null;
   onClearTrackedOrder?: () => void;
 }
@@ -62,7 +73,9 @@ export function StudentHome({
   const { user, getIdToken, updateContactDetails } = useAuth();
   const { language, t } = useLanguage();
 
-  const [activeTab, setActiveTab] = useState<'menu' | 'cart' | 'orders'>(() => initialTab ?? 'menu');
+  const [activeTab, setActiveTab] = useState<'menu' | 'cart' | 'orders' | 'help'>(
+    () => initialTab ?? 'menu'
+  );
 
   useEffect(() => {
     if (initialTab === 'orders' || trackedOrderNumber) {
@@ -107,6 +120,13 @@ export function StudentHome({
   const [notifPermission, setNotifPermission] = useState<NotificationPermission>(() =>
     typeof window !== 'undefined' && 'Notification' in window ? window.Notification.permission : 'denied'
   );
+
+  const [reviews, setReviews] = useState<ReviewRecord[]>([]);
+  const [isReviewsLoading, setIsReviewsLoading] = useState(true);
+  const [reviewsError, setReviewsError] = useState<string | null>(null);
+  const [tickets, setTickets] = useState<SupportTicketRecord[]>([]);
+  const [isTicketsLoading, setIsTicketsLoading] = useState(true);
+  const [ticketsError, setTicketsError] = useState<string | null>(null);
 
   const prevStatusesRef = useRef<Map<string, OrderStatus>>(new Map());
   const hasLoadedOrdersRef = useRef(false);
@@ -209,6 +229,40 @@ export function StudentHome({
     );
     return unsubscribe;
   }, [user, ordersRefreshKey, t]);
+
+  // Live Firestore subscriptions for campus reviews and this student's own help desk tickets.
+  useEffect(() => {
+    if (!user) return;
+    setIsReviewsLoading(true);
+    setIsTicketsLoading(true);
+    const unsubReviews = subscribePublishedReviews(
+      (list) => {
+        setReviews(list);
+        setReviewsError(null);
+        setIsReviewsLoading(false);
+      },
+      () => {
+        setReviewsError(t('errorGeneric'));
+        setIsReviewsLoading(false);
+      }
+    );
+    const unsubTickets = subscribeStudentTickets(
+      user.uid,
+      (list) => {
+        setTickets(list);
+        setTicketsError(null);
+        setIsTicketsLoading(false);
+      },
+      () => {
+        setTicketsError(t('errorGeneric'));
+        setIsTicketsLoading(false);
+      }
+    );
+    return () => {
+      unsubReviews();
+      unsubTickets();
+    };
+  }, [user, t]);
 
   const loadPendingOrders = useCallback(async () => {
     if (!user) return;
@@ -518,6 +572,71 @@ export function StudentHome({
     }
   }
 
+  async function handleSubmitReview(payload: {
+    dishId: string;
+    orderNumber: string;
+    rating: number;
+    comment: string;
+  }): Promise<boolean> {
+    if (!user) return false;
+    try {
+      const selectedDish = payload.dishId
+        ? menuItems.find((item) => item.id === payload.dishId) ?? null
+        : null;
+      await createStudentReview({
+        userId: user.uid,
+        studentName: user.name,
+        dish: selectedDish,
+        orderNumber: payload.orderNumber || null,
+        rating: payload.rating,
+        comment: payload.comment,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function handleDeleteReview(reviewId: string): Promise<void> {
+    if (!user) return;
+    try {
+      await deleteStudentReview(reviewId);
+    } catch {
+      setReviewsError(t('errorGeneric'));
+    }
+  }
+
+  async function handleSubmitTicket(payload: {
+    category: SupportTicketCategory;
+    orderNumber: string;
+    subject: string;
+    message: string;
+  }): Promise<string | null> {
+    if (!user) return null;
+    try {
+      return await createSupportTicket({
+        userId: user.uid,
+        studentName: user.name,
+        campusId: user.campus_id,
+        category: payload.category,
+        orderNumber: payload.orderNumber || null,
+        subject: payload.subject,
+        message: payload.message,
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async function handleResolveTicket(ticketId: string): Promise<void> {
+    if (!user) return;
+    try {
+      await resolveOwnSupportTicket(ticketId);
+    } catch {
+      setTicketsError(t('errorGeneric'));
+    }
+  }
+
   const cartLabel = totalCartCount > 0 ? `${t('navCart')} (${totalCartCount})` : t('navCart');
 
   const navItems: NavItem[] = [
@@ -536,6 +655,11 @@ export function StudentHome({
       id: 'orders',
       label: t('navMyOrders'),
       icon: <ClipboardList className="w-5 h-5" aria-hidden="true" />,
+    },
+    {
+      id: 'help',
+      label: t('navHelpReviews'),
+      icon: <LifeBuoy className="w-5 h-5" aria-hidden="true" />,
     },
   ];
 
@@ -570,7 +694,7 @@ export function StudentHome({
         if (tab !== 'orders') {
           onClearTrackedOrder?.();
         }
-        setActiveTab(tab as 'menu' | 'cart' | 'orders');
+        setActiveTab(tab as 'menu' | 'cart' | 'orders' | 'help');
       }}
       onLogout={onLogout}
       variant="mobile-first"
@@ -753,6 +877,25 @@ export function StudentHome({
               onClearTrackedOrder?.();
               setActiveTab('menu');
             }}
+          />
+        )}
+
+        {activeTab === 'help' && user && (
+          <StudentHelpReviewsTab
+            currentUserUid={user.uid}
+            menuItems={menuItems}
+            orders={orders}
+            reviews={reviews}
+            tickets={tickets}
+            supportEmail={paymentConfig?.merchant?.support_email ?? null}
+            isReviewsLoading={isReviewsLoading}
+            isTicketsLoading={isTicketsLoading}
+            reviewsError={reviewsError}
+            ticketsError={ticketsError}
+            onSubmitReview={handleSubmitReview}
+            onDeleteReview={handleDeleteReview}
+            onSubmitTicket={handleSubmitTicket}
+            onResolveTicket={handleResolveTicket}
           />
         )}
       </div>

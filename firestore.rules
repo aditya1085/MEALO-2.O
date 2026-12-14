@@ -55,14 +55,21 @@ service cloud.firestore {
       return hasUserRole('staff');
     }
 
+    function isWasteCollector() {
+      return hasUserRole('waste_collector');
+    }
+
     // --- Validation Helpers ---
+    function hasOnlyAllowedUserKeys(data) {
+      return data.keys().hasOnly([
+          'uid', 'name', 'campus_id', 'whatsapp_number', 'email', 'role',
+          'preferred_language', 'email_verified', 'createdAt', 'updatedAt'
+        ]);
+    }
+
     function isValidUser(data) {
       return data.keys().hasAll([
           'uid', 'name', 'campus_id', 'email', 'role',
-          'preferred_language', 'email_verified', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'uid', 'name', 'campus_id', 'whatsapp_number', 'email', 'role',
           'preferred_language', 'email_verified', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
@@ -74,19 +81,23 @@ service cloud.firestore {
           && data.whatsapp_number.matches('^(|\\+[1-9]\\d{7,14})$')
         ))
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
-        && data.role in ['student', 'staff', 'admin']
+        && data.role in ['student', 'staff', 'admin', 'waste_collector']
         && data.preferred_language in ['en', 'hi']
         && data.email_verified is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
+    function hasOnlyAllowedMenuItemKeys(data) {
+      return data.keys().hasOnly([
+          'name_en', 'name_hi', 'category_en', 'category_hi', 'price',
+          'image_path', 'is_available', 'out_of_stock', 'item_type', 'prep_time_minutes',
+          'description', 'is_active', 'sort_order', 'createdAt', 'updatedAt'
+        ]);
+    }
+
     function isValidMenuItem(data) {
       return data.keys().hasAll([
-          'name_en', 'name_hi', 'category_en', 'category_hi', 'price',
-          'image_path', 'is_available', 'is_active', 'sort_order', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
           'name_en', 'name_hi', 'category_en', 'category_hi', 'price',
           'image_path', 'is_available', 'is_active', 'sort_order', 'createdAt', 'updatedAt'
         ])
@@ -98,21 +109,29 @@ service cloud.firestore {
         && data.image_path is string && data.image_path.size() <= 255
         && data.image_path.matches('^(|/images/menu/[a-zA-Z0-9._-]+\\.webp)$')
         && data.is_available is bool
+        && (!('out_of_stock' in data) || (data.out_of_stock is bool && data.out_of_stock == !data.is_available))
+        && (!('item_type' in data) || data.item_type in ['ready_to_serve', 'made_to_order'])
+        && (!('prep_time_minutes' in data) || (data.prep_time_minutes is int && data.prep_time_minutes >= 0 && data.prep_time_minutes <= 180))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 300))
         && data.is_active is bool
         && data.sort_order is int && data.sort_order >= 0 && data.sort_order <= 100000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
+    function hasOnlyAllowedOrderKeys(data) {
+      return data.keys().hasOnly([
+          'order_number', 'user_id', 'customer_name', 'campus_id', 'notify_email', 'notify_whatsapp',
+          'order_type', 'status', 'payment_method', 'payment_status', 'payment_ref',
+          'total_amount', 'order_date', 'item_count', 'items_summary',
+          'estimated_prep_minutes', 'has_made_to_order', 'createdAt', 'updatedAt'
+        ]);
+    }
+
     function isValidOrder(data) {
       return data.keys().hasAll([
           'order_number', 'user_id', 'customer_name', 'order_type',
           'status', 'total_amount', 'order_date', 'item_count', 'items_summary', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'order_number', 'user_id', 'customer_name', 'campus_id', 'notify_email', 'notify_whatsapp',
-          'order_type', 'status', 'payment_method', 'payment_status', 'payment_ref',
-          'total_amount', 'order_date', 'item_count', 'items_summary', 'createdAt', 'updatedAt'
         ])
         && data.order_number is string && data.order_number.size() >= 2 && data.order_number.size() <= 24
         && data.order_number.matches('^[A-Z0-9-]+$')
@@ -152,6 +171,8 @@ service cloud.firestore {
         && data.order_date is string && data.order_date.size() == 10 && data.order_date.matches('^\\d{4}-\\d{2}-\\d{2}$')
         && data.item_count is int && data.item_count >= 1 && data.item_count <= 250
         && data.items_summary is string && data.items_summary.size() >= 1 && data.items_summary.size() <= 500
+        && (!('estimated_prep_minutes' in data) || (data.estimated_prep_minutes is int && data.estimated_prep_minutes >= 0 && data.estimated_prep_minutes <= 240))
+        && (!('has_made_to_order' in data) || data.has_made_to_order is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -163,7 +184,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'order_id', 'order_owner_id', 'order_date', 'item_id',
-          'name_en', 'name_hi', 'image_path', 'quantity', 'unit_price'
+          'name_en', 'name_hi', 'image_path', 'quantity', 'unit_price',
+          'item_type', 'prep_time_minutes'
         ])
         && isValidId(data.order_id)
         && data.order_owner_id is string && data.order_owner_id.size() >= 1 && data.order_owner_id.size() <= 128
@@ -175,7 +197,9 @@ service cloud.firestore {
         && data.image_path is string && data.image_path.size() <= 255
         && data.image_path.matches('^(|/images/menu/[a-zA-Z0-9._-]+\\.webp)$')
         && data.quantity is int && data.quantity >= 1 && data.quantity <= 50
-        && (data.unit_price is int || data.unit_price is float) && data.unit_price >= 0 && data.unit_price <= 10000;
+        && (data.unit_price is int || data.unit_price is float) && data.unit_price >= 0 && data.unit_price <= 10000
+        && (!('item_type' in data) || data.item_type in ['ready_to_serve', 'made_to_order'])
+        && (!('prep_time_minutes' in data) || (data.prep_time_minutes is int && data.prep_time_minutes >= 0 && data.prep_time_minutes <= 180));
     }
 
     function isValidWasteRecord(data) {
@@ -206,13 +230,16 @@ service cloud.firestore {
         && data.seeded_at is timestamp;
     }
 
-    function isValidSupportTicket(data) {
-      return data.keys().hasAll([
+    function hasOnlyAllowedSupportTicketKeys(data) {
+      return data.keys().hasOnly([
           'ticket_number', 'user_id', 'student_name', 'campus_id', 'category',
           'order_number', 'subject', 'message', 'status', 'staff_reply', 'replied_by',
           'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
+        ]);
+    }
+
+    function isValidSupportTicket(data) {
+      return data.keys().hasAll([
           'ticket_number', 'user_id', 'student_name', 'campus_id', 'category',
           'order_number', 'subject', 'message', 'status', 'staff_reply', 'replied_by',
           'createdAt', 'updatedAt'
@@ -235,13 +262,16 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidReview(data) {
-      return data.keys().hasAll([
+    function hasOnlyAllowedReviewKeys(data) {
+      return data.keys().hasOnly([
           'user_id', 'student_name', 'dish_id', 'dish_name_en', 'dish_name_hi',
           'order_number', 'rating', 'comment', 'is_published', 'staff_reply', 'replied_by',
           'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
+        ]);
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll([
           'user_id', 'student_name', 'dish_id', 'dish_name_en', 'dish_name_hi',
           'order_number', 'rating', 'comment', 'is_published', 'staff_reply', 'replied_by',
           'createdAt', 'updatedAt'
@@ -277,13 +307,14 @@ service cloud.firestore {
         && isValidId(userId)
         && isOwner(userId)
         && isValidUser(incoming())
+        && hasOnlyAllowedUserKeys(incoming())
         && ('whatsapp_number' in incoming())
         && incoming().uid == request.auth.uid
         && incoming().email == request.auth.token.email
         && incoming().email_verified == true
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (incoming().role == 'student' || (incoming().role == 'admin' && isBootstrapAdmin()));
+        && (incoming().role in ['student', 'waste_collector'] || (incoming().role == 'admin' && isBootstrapAdmin()));
       allow update: if isVerified()
         && isValidId(userId)
         && isValidUser(incoming())
@@ -316,11 +347,12 @@ service cloud.firestore {
 
     // --- Menu Items ---
     match /menu_items/{itemId} {
-      allow get: if isVerified() && isValidId(itemId);
-      allow list: if isVerified() && (resource.data.is_active == true || isStaff() || isAdmin());
+      allow get: if isVerified() && !isWasteCollector() && isValidId(itemId);
+      allow list: if isVerified() && !isWasteCollector() && (resource.data.is_active == true || isStaff() || isAdmin());
       allow create: if isAdmin()
         && isValidId(itemId)
         && isValidMenuItem(incoming())
+        && hasOnlyAllowedMenuItemKeys(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
@@ -332,11 +364,12 @@ service cloud.firestore {
           (isAdmin()
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name_en', 'name_hi', 'category_en', 'category_hi', 'price',
-              'image_path', 'is_available', 'is_active', 'sort_order', 'updatedAt'
+              'image_path', 'is_available', 'out_of_stock', 'item_type',
+              'prep_time_minutes', 'description', 'is_active', 'sort_order', 'updatedAt'
             ]))
           || (isStaff()
             && existing().is_active == true
-            && incoming().diff(existing()).affectedKeys().hasOnly(['is_available', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['is_available', 'out_of_stock', 'updatedAt']))
         );
       allow delete: if isAdmin() && isValidId(itemId);
     }
@@ -344,13 +377,17 @@ service cloud.firestore {
     // --- Orders & Line Items Subcollection ---
     match /orders/{orderId} {
       allow get: if isVerified()
+        && !isWasteCollector()
         && isValidId(orderId)
         && (existing().user_id == request.auth.uid || isStaff() || isAdmin());
       allow list: if isVerified()
+        && !isWasteCollector()
         && (resource.data.user_id == request.auth.uid || isStaff() || isAdmin());
       allow create: if isVerified()
+        && !isWasteCollector()
         && isValidId(orderId)
         && isValidOrder(incoming())
+        && hasOnlyAllowedOrderKeys(incoming())
         && ('campus_id' in incoming())
         && ('notify_email' in incoming())
         && ('notify_whatsapp' in incoming())
@@ -358,19 +395,29 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && existsAfter(/databases/$(database)/documents/orders/$(orderId)/items/line_0)
         && (
-          // Online student order: either pending_payment or confirmed paid received order.
-          (incoming().order_type == 'online'
-            && (incoming().user_id == request.auth.uid || isStaff() || isAdmin())
-            && (incoming().notify_email == request.auth.token.email || incoming().notify_email == '' || isStaff() || isAdmin())
+          // Student creating own online order (pending payment or confirmed after Direct UPI UTR)
+          (incoming().user_id == request.auth.uid
+            && incoming().order_type == 'online'
             && (
-              (incoming().status == 'received'
-                && (!('payment_status' in incoming()) || incoming().payment_status == 'paid'))
-              || (incoming().status == 'pending_payment'
+              (incoming().status == 'pending_payment'
                 && ('payment_status' in incoming())
                 && incoming().payment_status == 'pending'
                 && ('payment_ref' in incoming())
                 && incoming().payment_ref == '')
+              || (incoming().status == 'received'
+                && ('payment_status' in incoming())
+                && incoming().payment_status == 'paid'
+                && ('payment_ref' in incoming())
+                && incoming().payment_ref.size() >= 4)
             ))
+          // Staff or Admin committing a student's confirmed paid online order from counter
+          || ((isStaff() || isAdmin())
+            && incoming().order_type == 'online'
+            && incoming().status == 'received'
+            && ('payment_status' in incoming())
+            && incoming().payment_status == 'paid'
+            && ('payment_ref' in incoming())
+            && incoming().payment_ref.size() >= 4)
           // Walk-in counter order created by Staff or Admin: either paid received or pending payment.
           || ((isStaff() || isAdmin())
             && incoming().order_type == 'walk_in'
@@ -398,23 +445,10 @@ service cloud.firestore {
         && incoming().items_summary == existing().items_summary
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && (isAdmin() || !isWasteCollector())
         && (
           // Action: Admin override on payment/status fields
           (isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'payment_status', 'payment_method', 'payment_ref', 'updatedAt'
-            ]))
-          // Action: Student confirms online payment (UPI / Card / Campus Wallet) -> confirms order to received
-          || (existing().user_id == request.auth.uid
-            && existing().status == 'pending_payment'
-            && existing().payment_status == 'pending'
-            && ('payment_method' in incoming())
-            && ('payment_status' in incoming())
-            && ('payment_ref' in incoming())
-            && incoming().status == 'received'
-            && incoming().payment_status == 'paid'
-            && incoming().payment_method in ['upi', 'card', 'campus_wallet']
-            && incoming().payment_ref.size() >= 4
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'payment_status', 'payment_method', 'payment_ref', 'updatedAt'
             ]))
@@ -423,7 +457,19 @@ service cloud.firestore {
             && existing().status in ['pending_payment', 'received']
             && incoming().status == 'cancelled'
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
-          // Action: Staff confirms payment received for a pending_payment order (e.g. cash at counter or UPI check)
+          // Action: Student confirms own pending_payment order via Direct UPI
+          || (existing().user_id == request.auth.uid
+            && existing().status == 'pending_payment'
+            && ('payment_method' in incoming())
+            && ('payment_status' in incoming())
+            && ('payment_ref' in incoming())
+            && incoming().status == 'received'
+            && incoming().payment_status == 'paid'
+            && incoming().payment_ref.size() >= 4
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'payment_status', 'payment_method', 'payment_ref', 'updatedAt'
+            ]))
+          // Action: Staff confirms payment received for a pending_payment order
           || (isStaff()
             && existing().status == 'pending_payment'
             && ('payment_method' in incoming())
@@ -453,13 +499,16 @@ service cloud.firestore {
 
       match /items/{lineId} {
         allow get: if isVerified()
+          && !isWasteCollector()
           && isValidId(orderId)
           && isValidId(lineId)
           && (get(/databases/$(database)/documents/orders/$(orderId)).data.user_id == request.auth.uid || isStaff() || isAdmin());
         allow list: if isVerified()
+          && !isWasteCollector()
           && isValidId(orderId)
           && (resource.data.order_owner_id == request.auth.uid || isStaff() || isAdmin());
         allow create: if isVerified()
+          && !isWasteCollector()
           && isValidId(orderId)
           && isValidId(lineId)
           && isValidOrderItem(incoming())
@@ -470,6 +519,8 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/menu_items/$(incoming().item_id))
           && get(/databases/$(database)/documents/menu_items/$(incoming().item_id)).data.is_active == true
           && get(/databases/$(database)/documents/menu_items/$(incoming().item_id)).data.is_available == true
+          && (!('out_of_stock' in get(/databases/$(database)/documents/menu_items/$(incoming().item_id)).data)
+            || get(/databases/$(database)/documents/menu_items/$(incoming().item_id)).data.out_of_stock == false)
           && get(/databases/$(database)/documents/menu_items/$(incoming().item_id)).data.price == incoming().unit_price
           && (
             getAfter(/databases/$(database)/documents/orders/$(orderId)).data.user_id == request.auth.uid
@@ -496,7 +547,7 @@ service cloud.firestore {
 
     // --- App Seed Metadata ---
     match /app_meta/{docId} {
-      allow get: if isVerified() && isValidId(docId);
+      allow get: if isVerified() && !isWasteCollector() && isValidId(docId);
       allow list: if false;
       allow create: if isAdmin()
         && isValidId(docId)
@@ -509,13 +560,17 @@ service cloud.firestore {
     // --- Student Help Desk Tickets (Private to Author, Staff & Admin) ---
     match /support_tickets/{ticketId} {
       allow get: if isVerified()
+        && !isWasteCollector()
         && isValidId(ticketId)
         && (existing().user_id == request.auth.uid || isStaff() || isAdmin());
       allow list: if isVerified()
+        && !isWasteCollector()
         && (resource.data.user_id == request.auth.uid || isStaff() || isAdmin());
       allow create: if isVerified()
+        && !isWasteCollector()
         && isValidId(ticketId)
         && isValidSupportTicket(incoming())
+        && hasOnlyAllowedSupportTicketKeys(incoming())
         && incoming().user_id == request.auth.uid
         && incoming().status == 'open'
         && incoming().staff_reply == ''
@@ -523,6 +578,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
+        && (isAdmin() || !isWasteCollector())
         && isValidId(ticketId)
         && isValidSupportTicket(incoming())
         && incoming().ticket_number == existing().ticket_number
@@ -559,13 +615,17 @@ service cloud.firestore {
     // --- Student Canteen & Dish Reviews ---
     match /reviews/{reviewId} {
       allow get: if isVerified()
+        && !isWasteCollector()
         && isValidId(reviewId)
         && (existing().is_published == true || existing().user_id == request.auth.uid || isStaff() || isAdmin());
       allow list: if isVerified()
+        && !isWasteCollector()
         && (resource.data.is_published == true || resource.data.user_id == request.auth.uid || isStaff() || isAdmin());
       allow create: if isVerified()
+        && !isWasteCollector()
         && isValidId(reviewId)
         && isValidReview(incoming())
+        && hasOnlyAllowedReviewKeys(incoming())
         && incoming().user_id == request.auth.uid
         && incoming().is_published == true
         && incoming().staff_reply == ''
@@ -574,6 +634,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (incoming().dish_id == '' || exists(/databases/$(database)/documents/menu_items/$(incoming().dish_id)));
       allow update: if isVerified()
+        && (isAdmin() || !isWasteCollector())
         && isValidId(reviewId)
         && isValidReview(incoming())
         && incoming().user_id == existing().user_id
@@ -603,6 +664,7 @@ service cloud.firestore {
             ]))
         );
       allow delete: if isVerified()
+        && (isAdmin() || !isWasteCollector())
         && isValidId(reviewId)
         && (existing().user_id == request.auth.uid || isAdmin());
     }

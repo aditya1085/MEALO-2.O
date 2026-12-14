@@ -11,6 +11,7 @@ import {
   MailCheck,
   RefreshCw,
   ShieldCheck,
+  Truck,
   UserPlus,
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -26,9 +27,10 @@ const CAMPUS_ID_RE = /^[A-Za-z0-9_-]{4,32}$/;
 
 interface LoginPageProps {
   onOpenAdminLogin: () => void;
+  onOpenCollectorLogin: () => void;
 }
 
-export function LoginPage({ onOpenAdminLogin }: LoginPageProps) {
+export function LoginPage({ onOpenAdminLogin, onOpenCollectorLogin }: LoginPageProps) {
   const {
     pendingVerificationEmail,
     loginWithGoogle,
@@ -337,7 +339,15 @@ export function LoginPage({ onOpenAdminLogin }: LoginPageProps) {
         <span className="font-script text-3xl leading-none font-bold tracking-tight text-[#17378C] whitespace-nowrap shrink-0">
           {t('appName')}
         </span>
-        <div className="flex items-center gap-4 shrink-0">
+        <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenCollectorLogin}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B6B4A] hover:underline cursor-pointer whitespace-nowrap"
+          >
+            <Truck className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{t('collectorLoginLink')}</span>
+          </button>
           <button
             type="button"
             onClick={onOpenAdminLogin}
@@ -503,16 +513,29 @@ export function LoginPage({ onOpenAdminLogin }: LoginPageProps) {
                     </button>
                   </form>
 
-                  <div className="mt-5 pt-4 border-t border-[#E4DDD0] flex flex-wrap items-center justify-between gap-2 text-xs text-[#5A6275]">
-                    <span>{t('adminLoginPrompt')}</span>
-                    <button
-                      type="button"
-                      onClick={onOpenAdminLogin}
-                      className="inline-flex items-center gap-1.5 font-semibold text-[#17378C] hover:underline cursor-pointer"
-                    >
-                      <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>{t('adminLoginOpenLink')}</span>
-                    </button>
+                  <div className="mt-5 pt-4 border-t border-[#E4DDD0] space-y-2.5 text-xs text-[#5A6275]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>{t('collectorLoginPrompt')}</span>
+                      <button
+                        type="button"
+                        onClick={onOpenCollectorLogin}
+                        className="inline-flex items-center gap-1.5 font-semibold text-[#1B6B4A] hover:underline cursor-pointer"
+                      >
+                        <Truck className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{t('collectorLoginOpenLink')}</span>
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>{t('adminLoginPrompt')}</span>
+                      <button
+                        type="button"
+                        onClick={onOpenAdminLogin}
+                        className="inline-flex items-center gap-1.5 font-semibold text-[#17378C] hover:underline cursor-pointer"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{t('adminLoginOpenLink')}</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}

@@ -6,8 +6,16 @@ import path from 'node:path';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import sharp from 'sharp';
+import { asyncHandler } from '../asyncHandler.ts';
 import { requireFirebaseVerifiedUser, type AuthenticatedRequest } from '../firebaseAuth.ts';
+import {
+  bulkSyncServerMenuAvailability,
+  setServerMenuItemAvailability,
+  type ServerMenuItemType,
+} from '../menuAvailabilityStore.ts';
 import { fetchCallerFirestoreRole } from '../paymentStore.ts';
+
+const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -33,14 +41,14 @@ export const adminRouter = Router();
 adminRouter.post(
   '/menu/upload-image',
   requireFirebaseVerifiedUser,
-  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  asyncHandler<AuthenticatedRequest>(async (req, res, next) => {
     const role = await fetchCallerFirestoreRole(req);
     if (role !== 'admin') {
       res.status(403).json({ error: 'admin_only' });
       return;
     }
     next();
-  },
+  }),
   (req: Request, res: Response, next: NextFunction) => {
     upload.single('image')(req, res, (err: unknown) => {
       if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
@@ -58,7 +66,7 @@ adminRouter.post(
       next();
     });
   },
-  async (req: Request, res: Response) => {
+  asyncHandler(async (req, res) => {
     if (!req.file || !req.file.buffer) {
       res.status(400).json({ error: 'missing_image' });
       return;
@@ -90,5 +98,102 @@ adminRouter.post(
     } catch {
       res.status(400).json({ error: 'invalid_image_type' });
     }
-  }
+  })
+);
+
+// Admin or Staff updates a menu item's Out-of-Stock state in the server-side checkout availability store.
+adminRouter.put(
+  '/menu/:itemId/availability',
+  requireFirebaseVerifiedUser,
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const role = await fetchCallerFirestoreRole(req);
+    if (role !== 'admin' && role !== 'staff') {
+      res.status(403).json({ error: 'admin_or_staff_only' });
+      return;
+    }
+
+    const itemId = req.params.itemId;
+    if (!SAFE_ID_RE.test(itemId)) {
+      res.status(400).json({ error: 'invalid_item_id' });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown> | undefined;
+    if (!body || typeof body !== 'object' || typeof body.outOfStock !== 'boolean') {
+      res.status(400).json({ error: 'invalid_availability_payload' });
+      return;
+    }
+
+    const itemType: ServerMenuItemType | undefined =
+      body.itemType === 'made_to_order' || body.itemType === 'ready_to_serve'
+        ? body.itemType
+        : undefined;
+    const prepTimeMinutes =
+      typeof body.prepTimeMinutes === 'number' && Number.isFinite(body.prepTimeMinutes)
+        ? Math.max(0, Math.min(180, Math.round(body.prepTimeMinutes)))
+        : undefined;
+
+    const updated = setServerMenuItemAvailability({
+      itemId,
+      outOfStock: body.outOfStock,
+      isActive: typeof body.isActive === 'boolean' ? body.isActive : undefined,
+      nameEn: typeof body.nameEn === 'string' ? body.nameEn : undefined,
+      nameHi: typeof body.nameHi === 'string' ? body.nameHi : undefined,
+      itemType,
+      prepTimeMinutes,
+      updatedBy: req.firebaseUser?.uid || 'admin',
+    });
+
+    res.json({ ok: true, item: updated });
+  })
+);
+
+// Admin or Staff bulk-syncs live menu items' stock status & prep times into the server checkout validation store.
+adminRouter.post(
+  '/menu/sync-availability',
+  requireFirebaseVerifiedUser,
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const role = await fetchCallerFirestoreRole(req);
+    if (role !== 'admin' && role !== 'staff') {
+      res.status(403).json({ error: 'admin_or_staff_only' });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown> | undefined;
+    const rawItems = Array.isArray(body?.items) ? body.items.slice(0, 200) : [];
+    const normalized: Array<{
+      itemId: string;
+      nameEn: string;
+      nameHi: string;
+      itemType: ServerMenuItemType;
+      prepTimeMinutes: number;
+      outOfStock: boolean;
+      isActive: boolean;
+    }> = [];
+
+    for (const raw of rawItems) {
+      if (!raw || typeof raw !== 'object') continue;
+      const obj = raw as Record<string, unknown>;
+      const itemId = typeof obj.itemId === 'string' ? obj.itemId.trim() : '';
+      if (!SAFE_ID_RE.test(itemId)) continue;
+      const itemType: ServerMenuItemType =
+        obj.itemType === 'made_to_order' ? 'made_to_order' : 'ready_to_serve';
+      const prepTimeMinutes =
+        typeof obj.prepTimeMinutes === 'number' && Number.isFinite(obj.prepTimeMinutes)
+          ? Math.max(0, Math.min(180, Math.round(obj.prepTimeMinutes)))
+          : 0;
+      normalized.push({
+        itemId,
+        nameEn: typeof obj.nameEn === 'string' ? obj.nameEn.trim().slice(0, 100) : '',
+        nameHi: typeof obj.nameHi === 'string' ? obj.nameHi.trim().slice(0, 100) : '',
+        itemType,
+        prepTimeMinutes,
+        outOfStock: Boolean(obj.outOfStock),
+        isActive: obj.isActive !== false,
+      });
+    }
+
+    const count = bulkSyncServerMenuAvailability(normalized, req.firebaseUser?.uid || 'admin');
+    res.json({ ok: true, synced: count });
+  })
 );

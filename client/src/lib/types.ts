@@ -69,6 +69,8 @@ export interface AdminPaymentLedgerResponse {
   merchant: MerchantSettlementAccount;
 }
 
+export type MenuItemType = 'ready_to_serve' | 'made_to_order';
+
 export interface MenuItem {
   id: string;
   name_en: string;
@@ -78,6 +80,10 @@ export interface MenuItem {
   price: number;
   image_path: string | null;
   is_available: number;
+  out_of_stock: boolean;
+  item_type: MenuItemType;
+  prep_time_minutes: number;
+  description: string;
   is_active: number;
   sort_order?: number;
 }
@@ -96,6 +102,8 @@ export interface OrderItemDetail {
   name_en: string;
   name_hi: string;
   image_path: string | null;
+  item_type?: MenuItemType;
+  prep_time_minutes?: number;
 }
 
 export interface OrderNotificationDelivery {
@@ -115,9 +123,12 @@ export interface OrderRecord {
   payment_method: PaymentMethod;
   payment_status: PaymentStatus;
   payment_ref: string;
+  confirmed_order_id?: string;
   total_amount: number;
   order_date?: string;
   items_summary?: string;
+  estimated_prep_minutes?: number;
+  has_made_to_order?: boolean;
   created_at: string;
   updated_at: string;
   items: OrderItemDetail[];
@@ -201,3 +212,157 @@ export interface ReviewRecord {
   created_at: string;
   updated_at: string;
 }
+
+export type WasteCategory = 'solid' | 'liquid' | 'compostable' | 'recyclable';
+export type WasteUnit = 'kg' | 'liters';
+export type WasteRequestStatus =
+  | 'available'
+  | 'accepted'
+  | 'on_the_way'
+  | 'collected'
+  | 'completed'
+  | 'cancelled';
+
+export interface CanteenLocation {
+  id: string;
+  name: string;
+  location: string;
+  is_active: number;
+  created_at: string;
+}
+
+export interface StaffCanteenAssignment {
+  staff_uid: string;
+  staff_name: string;
+  staff_email: string;
+  canteen_id: string;
+  canteen_name: string;
+  assigned_by: string;
+  updated_at: string;
+}
+
+export interface WasteCollectorProfile {
+  id: string;
+  user_id: string;
+  name: string;
+  email: string;
+  phone: string;
+  zone: string;
+  is_active: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WasteManagementRecord {
+  id: string;
+  request_code: string;
+  canteen_id: string;
+  canteen_name: string;
+  staff_uid: string;
+  staff_name: string;
+  staff_email: string;
+  published_by_role: 'admin' | 'staff';
+  waste_type: WasteCategory;
+  quantity: number;
+  unit: WasteUnit;
+  description: string;
+  collection_instructions: string;
+  pickup_location: string;
+  staff_photo_path: string;
+  status: WasteRequestStatus;
+  collector_id: string;
+  collector_uid: string;
+  collector_name: string;
+  collector_email: string;
+  collector_phone: string;
+  collector_zone: string;
+  pickup_date: string;
+  scheduled_time: string;
+  collected_quantity: number | null;
+  collector_remarks: string;
+  completion_photo_path: string;
+  record_date: string;
+  assigned_at: string;
+  accepted_at: string;
+  collected_at: string;
+  verified_at: string;
+  verified_by: string;
+  cancelled_at: string;
+  cancelled_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WasteUnitTotals {
+  kg: number;
+  liters: number;
+  count: number;
+}
+
+export interface WasteAdminAnalytics {
+  todayDate: string;
+  statusCounts: {
+    total: number;
+    available: number;
+    unaccepted: number;
+    accepted: number;
+    onTheWay: number;
+    collected: number;
+    completed: number;
+    cancelled: number;
+  };
+  cards: {
+    generatedToday: WasteUnitTotals;
+    pendingCollection: WasteUnitTotals;
+    collectedTotal: WasteUnitTotals;
+    compostableTotal: WasteUnitTotals;
+    liquidTotal: WasteUnitTotals;
+    solidTotal: WasteUnitTotals;
+    recyclableTotal: WasteUnitTotals;
+    activeCollectors: number;
+    pendingPickupRequests: number;
+  };
+  periodTotals: {
+    daily: WasteUnitTotals;
+    weekly: WasteUnitTotals;
+    monthly: WasteUnitTotals;
+  };
+  byType: Record<WasteCategory, WasteUnitTotals>;
+  dailyTrend: Array<{
+    date: string;
+    kg: number;
+    liters: number;
+    solidKg: number;
+    compostableKg: number;
+    recyclableKg: number;
+    liquidLiters: number;
+    count: number;
+  }>;
+  monthlyTrend: Array<{
+    month: string;
+    kg: number;
+    liters: number;
+    count: number;
+  }>;
+}
+
+export interface WasteNotificationItem {
+  id: string;
+  recipient_role: 'admin' | 'staff' | 'waste_collector';
+  recipient_uid: string;
+  recipient_email: string;
+  waste_record_id: string;
+  event_type:
+    | 'request_published'
+    | 'request_submitted'
+    | 'request_accepted'
+    | 'request_collected'
+    | 'request_completed'
+    | 'request_cancelled';
+  title: string;
+  message: string;
+  is_read: number;
+  email_sent: number;
+  created_at: string;
+}
+

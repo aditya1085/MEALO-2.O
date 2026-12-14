@@ -7,6 +7,8 @@ import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import type { UserRole } from './lib/api';
 import { AdminHome } from './pages/AdminHome';
 import { AdminLoginPage } from './pages/AdminLoginPage';
+import { CollectorHome } from './pages/CollectorHome';
+import { CollectorLoginPage } from './pages/CollectorLoginPage';
 import { ForbiddenView } from './pages/ForbiddenView';
 import { LoginPage } from './pages/LoginPage';
 import { StaffHome } from './pages/StaffHome';
@@ -78,7 +80,21 @@ function RouterView() {
         navigate('/admin/login', true);
         return;
       }
-      if (pathname !== '/login' && pathname !== '/' && pathname !== '/admin/login') {
+      if (
+        pathname === '/waste_collector' ||
+        pathname === '/waste_collector/' ||
+        pathname === '/collector' ||
+        pathname === '/collector/'
+      ) {
+        navigate('/collector/login', true);
+        return;
+      }
+      if (
+        pathname !== '/login' &&
+        pathname !== '/' &&
+        pathname !== '/admin/login' &&
+        pathname !== '/collector/login'
+      ) {
         navigate('/login', true);
       }
       return;
@@ -91,6 +107,13 @@ function RouterView() {
         navigate('/admin', true);
       }
       // If signed in as non-admin on /admin/login, stay on AdminLoginPage so it explains role access clearly.
+      return;
+    }
+    if (pathname === '/collector/login') {
+      if (user.role === 'waste_collector') {
+        navigate('/waste_collector', true);
+      }
+      // If signed in as non-collector on /collector/login, stay on CollectorLoginPage so it explains role access clearly.
       return;
     }
     if (pathname === '/' || pathname === '/login') {
@@ -133,7 +156,20 @@ function RouterView() {
         />
       );
     }
-    return <LoginPage onOpenAdminLogin={() => navigate('/admin/login')} />;
+    if (pathname === '/collector/login') {
+      return (
+        <CollectorLoginPage
+          onBackToMainLogin={() => navigate('/login')}
+          onContinueOwnPortal={() => navigate('/login')}
+        />
+      );
+    }
+    return (
+      <LoginPage
+        onOpenAdminLogin={() => navigate('/admin/login')}
+        onOpenCollectorLogin={() => navigate('/collector/login')}
+      />
+    );
   }
 
   // Non-admin user visiting /admin/login sees clear Administrator Access Required screen.
@@ -146,11 +182,24 @@ function RouterView() {
     );
   }
 
+  // Non-collector user visiting /collector/login sees clear Waste Collector Account Required screen.
+  if (pathname === '/collector/login' && user.role !== 'waste_collector') {
+    return (
+      <CollectorLoginPage
+        onBackToMainLogin={() => navigate(getRolePath(user.role), true)}
+        onContinueOwnPortal={() => navigate(getRolePath(user.role), true)}
+      />
+    );
+  }
+
   const expectedPath = getRolePath(user.role);
 
-  // Block accessing another role's path on the client as well as in Firestore security rules.
+  // Block accessing another role's path on the client as well as in Firestore & backend RBAC.
   if (
-    (pathname === '/student' || pathname === '/staff' || pathname === '/admin') &&
+    (pathname === '/student' ||
+      pathname === '/staff' ||
+      pathname === '/admin' ||
+      pathname === '/waste_collector') &&
     pathname !== expectedPath
   ) {
     return (
@@ -173,6 +222,9 @@ function RouterView() {
   }
   if (user.role === 'staff') {
     return <StaffHome onLogout={() => handleLogout('/login')} />;
+  }
+  if (user.role === 'waste_collector') {
+    return <CollectorHome onLogout={() => handleLogout('/collector/login')} />;
   }
   return (
     <AdminHome

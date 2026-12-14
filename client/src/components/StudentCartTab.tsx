@@ -7,16 +7,25 @@ import {
   Building2,
   CheckCircle2,
   ClipboardList,
+  Clock,
+  Flame,
   Minus,
   Plus,
   QrCode,
   ShieldCheck,
   Trash2,
   UtensilsCrossed,
+  Zap,
 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { useLanguage } from '../context/LanguageContext';
 import { getPaymentMethodText } from '../lib/firestoreApi';
+import {
+  computeOrderPrepSummary,
+  formatOrderEstimatedPrep,
+  formatPrepTimeBadge,
+  inferMenuItemMeta,
+} from '../lib/menuDefaults';
 import type {
   CartLine,
   MerchantSettlementAccount,
@@ -39,6 +48,7 @@ interface StudentCartTabProps {
   activeDelivery?: OrderNotificationDelivery | null;
   onChangeQuantity: (itemId: string, delta: number) => void;
   onRemoveItem: (itemId: string) => void;
+  onRemoveUnavailableItems?: () => void;
   onPlaceOrder: (params: { paymentMethod: 'upi' | 'cash_counter' }) => void;
   onConfirmUpiPayment: (order: OrderRecord, utr: string) => void;
   onGoToMenu: () => void;
@@ -115,6 +125,7 @@ export function StudentCartTab({
   activeDelivery,
   onChangeQuantity,
   onRemoveItem,
+  onRemoveUnavailableItems,
   onPlaceOrder,
   onConfirmUpiPayment,
   onGoToMenu,
@@ -127,6 +138,18 @@ export function StudentCartTab({
   const upiReady = Boolean(paymentConfig?.upiReady);
   const merchant = paymentConfig?.merchant ?? null;
 
+  const unavailableCartLines = cartLines.filter(
+    (line) => line.item.is_available === 0 || Boolean(line.item.out_of_stock)
+  );
+  const cartPrepSummary = computeOrderPrepSummary(
+    cartLines.map((line) => ({
+      item_type: line.item.item_type,
+      prep_time_minutes: line.item.prep_time_minutes,
+      name_en: line.item.name_en,
+      quantity: line.quantity,
+    }))
+  );
+
   function handleUtrSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!activeOrder) return;
@@ -135,7 +158,7 @@ export function StudentCartTab({
     onConfirmUpiPayment(activeOrder, cleaned);
   }
 
-  // Step 2: Order reserved with Token #, waiting for Direct UPI payment confirmation or Counter Cash payment.
+  // Step 2: Order reserved (NOT confirmed yet), waiting for Direct UPI confirmation or Counter Cash confirmation.
   if (activeOrder && activeOrder.status === 'pending_payment') {
     const isCounterOrder = activeOrder.payment_method === 'cash_counter';
     const cleanUtr = utrInput.trim().replace(UTR_CLEAN_RE, '');
@@ -172,6 +195,36 @@ export function StudentCartTab({
               </p>
             </div>
           </div>
+
+          {/* Estimated Preparation Time banner */}
+          {(() => {
+            const fallbackPrep = computeOrderPrepSummary(activeOrder.items);
+            const hasMade = activeOrder.has_made_to_order ?? fallbackPrep.hasMadeToOrder;
+            const estMins =
+              typeof activeOrder.estimated_prep_minutes === 'number'
+                ? activeOrder.estimated_prep_minutes
+                : fallbackPrep.estimatedPrepMinutes;
+            return (
+              <div
+                className={`rounded-2xl border px-4 py-3 flex items-start gap-2.5 text-xs ${
+                  hasMade
+                    ? 'bg-[#FFF9ED] border-[#E5A11E]/50 text-[#8C5308]'
+                    : 'bg-[#EEF6F2] border-[#1B6B4A]/25 text-[#14583B]'
+                }`}
+              >
+                <Clock className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <div>
+                  <p className="font-bold text-sm">
+                    {t('estimatedOrderPrepLabel')}:{' '}
+                    <span className="tabular-nums">
+                      {formatOrderEstimatedPrep(estMins, hasMade, language)}
+                    </span>
+                  </p>
+                  <p className="opacity-85 mt-0.5">{t('prepTimeDisclaimer')}</p>
+                </div>
+              </div>
+            );
+          })()}
 
           {errorMessage && (
             <div
@@ -310,35 +363,16 @@ export function StudentCartTab({
   if (activeOrder) {
     return (
       <div key="confirmed" className="space-y-6 mealo-page-fade">
-        <section className="bg-white border border-[#E4DDD0] rounded-3xl p-6 sm:p-8 shadow-[0_2px_10px_rgba(23,55,140,0.05)] space-y-6">
+        <section className="bg-white border border-[#E4DDD0] rounded-3xl p-6 sm:p-8 shadow-[0_2px_12px_rgba(23,55,140,0.06)] space-y-6">
           <div className="flex items-start gap-3.5">
-            <svg viewBox="0 0 32 32" className="w-9 h-9 shrink-0 mt-0.5" aria-hidden="true">
-              <circle
-                cx="16"
-                cy="16"
-                r="13"
-                fill="none"
-                stroke="#1B6B4A"
-                strokeWidth="2.2"
-                className="mealo-check-circle"
-              />
-              <path
-                d="M9.5 16.5 L14 21 L22.5 11.5"
-                fill="none"
-                stroke="#1B6B4A"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                className="mealo-check-mark"
-              />
-            </svg>
+            <CheckCircle2 className="w-7 h-7 text-[#1B6B4A] shrink-0 mt-0.5" aria-hidden="true" />
             <div>
               <h1 className="text-2xl font-bold text-[#17378C]">{t('orderConfirmedTitle')}</h1>
               <p className="text-sm text-[#5A6275] mt-1">{t('paymentConfirmedSuccessNotice')}</p>
             </div>
           </div>
 
-          <div className="bg-[#17378C] text-white rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="bg-[#17378C] text-white rounded-2xl p-5 flex items-center justify-between gap-4">
             <div>
               <p className="text-xs font-medium text-white/75">{t('orderNumberLabel')}</p>
               <p className="text-3xl font-bold text-white tabular-nums">#{activeOrder.order_number}</p>
@@ -348,11 +382,38 @@ export function StudentCartTab({
               <p className="text-2xl font-bold text-[#E5A11E] tabular-nums">
                 ₹{activeOrder.total_amount}
               </p>
-              <p className="text-xs text-[#DCF0E6] mt-0.5">
-                {t('paymentStatusPaid')} · {getPaymentMethodText(activeOrder.payment_method, language)}
-              </p>
             </div>
           </div>
+
+          {/* Order Confirmation Preparation Time Banner */}
+          {(() => {
+            const fallbackPrep = computeOrderPrepSummary(activeOrder.items);
+            const hasMade = activeOrder.has_made_to_order ?? fallbackPrep.hasMadeToOrder;
+            const estMins =
+              typeof activeOrder.estimated_prep_minutes === 'number'
+                ? activeOrder.estimated_prep_minutes
+                : fallbackPrep.estimatedPrepMinutes;
+            return (
+              <div
+                className={`rounded-2xl border px-4 py-3.5 flex items-start gap-3 ${
+                  hasMade
+                    ? 'bg-[#FFF9ED] border-[#E5A11E]/50 text-[#8C5308]'
+                    : 'bg-[#EEF6F2] border-[#1B6B4A]/30 text-[#14583B]'
+                }`}
+              >
+                <Clock className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+                <div>
+                  <p className="text-xs font-bold uppercase tracking-wider opacity-80">
+                    {t('estimatedOrderPrepLabel')}
+                  </p>
+                  <p className="text-base font-bold tabular-nums mt-0.5">
+                    {formatOrderEstimatedPrep(estMins, hasMade, language)}
+                  </p>
+                  <p className="text-xs opacity-85 mt-1">{t('prepTimeDisclaimer')}</p>
+                </div>
+              </div>
+            );
+          })()}
 
           <DigitalBillPanel
             order={activeOrder}
@@ -363,15 +424,40 @@ export function StudentCartTab({
           <div className="space-y-3 border-t border-[#E4DDD0] pt-4">
             {activeOrder.items.map((line) => {
               const displayName = language === 'hi' ? line.name_hi : line.name_en;
+              const inferred = inferMenuItemMeta(line.name_en);
+              const itemType = line.item_type ?? inferred.item_type;
+              const prepMins =
+                typeof line.prep_time_minutes === 'number'
+                  ? line.prep_time_minutes
+                  : inferred.prep_time_minutes;
+              const isMade = itemType === 'made_to_order';
+
               return (
                 <div key={line.id} className="flex items-center justify-between gap-3 text-sm">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-12 shrink-0">
                       <FoodImage src={line.image_path} alt={displayName} compact />
                     </div>
-                    <span className="text-[#1B243B] font-medium truncate">
-                      {displayName} × {line.quantity}
-                    </span>
+                    <div className="min-w-0">
+                      <span className="block text-[#1B243B] font-medium truncate">
+                        {displayName} × {line.quantity}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 text-[11px] font-semibold mt-0.5 ${
+                          isMade ? 'text-[#8C5308]' : 'text-[#14583B]'
+                        }`}
+                      >
+                        {isMade ? (
+                          <Flame className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <Zap className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>
+                          {isMade ? t('badgeMadeToOrder') : t('badgeReadyToServe')} ·{' '}
+                          {formatPrepTimeBadge(itemType, prepMins, language)}
+                        </span>
+                      </span>
+                    </div>
                   </div>
                   <span className="font-semibold text-[#17378C] tabular-nums shrink-0">
                     ₹{line.unit_price * line.quantity}
@@ -405,8 +491,12 @@ export function StudentCartTab({
   }
 
   // Step 1: Cart Review, Live Exact-Amount UPI QR Scanner, and Pay via UPI vs Pay at Counter Selection
+  const hasUnavailableItems = unavailableCartLines.length > 0;
   const primaryDisabled =
-    isPlacing || isConfirmingUpi || (selectedMethod === 'upi' && !upiReady);
+    isPlacing ||
+    isConfirmingUpi ||
+    hasUnavailableItems ||
+    (selectedMethod === 'upi' && !upiReady);
 
   return (
     <div key="cart" className="space-y-6 mealo-page-fade">
@@ -414,6 +504,39 @@ export function StudentCartTab({
         <h1 className="text-2xl font-bold text-[#17378C]">{t('cartTitle')}</h1>
         <p className="text-sm text-[#5A6275] mt-1">{t('cartHelper')}</p>
       </div>
+
+      {hasUnavailableItems && (
+        <div
+          role="alert"
+          className="rounded-2xl border-2 border-[#C03B2B]/50 bg-[#FDECEC] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5 text-[#A32A1C]">
+            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <p className="text-sm font-bold">{t('cartUnavailableBannerTitle')}</p>
+              <p className="text-xs mt-0.5 leading-relaxed">
+                {t('cartUnavailableBannerBody')}{' '}
+                <strong>
+                  (
+                  {unavailableCartLines
+                    .map((line) => (language === 'hi' ? line.item.name_hi : line.item.name_en))
+                    .join(', ')}
+                  )
+                </strong>
+              </p>
+            </div>
+          </div>
+          {onRemoveUnavailableItems && (
+            <button
+              type="button"
+              onClick={onRemoveUnavailableItems}
+              className="self-start sm:self-center min-h-[40px] px-4 py-2 rounded-full bg-[#C03B2B] hover:bg-[#A32A1C] text-white text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
+            >
+              {t('cartRemoveUnavailableButton')}
+            </button>
+          )}
+        </div>
+      )}
 
       {errorMessage && (
         <div
@@ -440,31 +563,88 @@ export function StudentCartTab({
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Cart Items */}
-          <div className="lg:col-span-7 bg-white border border-[#E4DDD0] rounded-3xl divide-y divide-[#E4DDD0]">
+          <div className="lg:col-span-7 bg-white border border-[#E4DDD0] rounded-3xl divide-y divide-[#E4DDD0] overflow-hidden">
             {cartLines.map(({ item, quantity }) => {
               const displayName = language === 'hi' ? item.name_hi : item.name_en;
+              const isOutOfStock = Boolean(item.out_of_stock) || item.is_available === 0;
+              const isMadeToOrder = item.item_type === 'made_to_order';
+
               return (
                 <div
                   key={item.id}
-                  className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                  className={`p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
+                    isOutOfStock ? 'bg-[#FDF4F3]' : ''
+                  }`}
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
                     <div className="w-16 shrink-0">
-                      <FoodImage src={item.image_path} alt={displayName} compact />
+                      <FoodImage
+                        src={item.image_path}
+                        alt={displayName}
+                        compact
+                        dimmed={isOutOfStock}
+                      />
                     </div>
-                    <div className="min-w-0">
-                      <h2 className="text-base font-semibold text-[#1B243B] truncate">
-                        {displayName}
-                      </h2>
-                      <p className="text-xs text-[#5A6275] tabular-nums mt-0.5">
-                        ₹{item.price} × {quantity} ={' '}
-                        <strong className="text-[#17378C]">₹{item.price * quantity}</strong>
-                      </p>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h2
+                          className={`text-base font-semibold truncate ${
+                            isOutOfStock ? 'text-[#5A6275] line-through' : 'text-[#1B243B]'
+                          }`}
+                        >
+                          {displayName}
+                        </h2>
+                        {isOutOfStock && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#C03B2B] text-white">
+                            {t('outOfStockBadge')}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                            isMadeToOrder
+                              ? 'bg-[#FFF5DF] text-[#8C5308]'
+                              : 'bg-[#EEF6F2] text-[#14583B]'
+                          }`}
+                        >
+                          {isMadeToOrder ? (
+                            <Flame className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <Zap className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          )}
+                          <span>
+                            {isMadeToOrder ? t('badgeMadeToOrder') : t('badgeReadyToServe')}
+                          </span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#5A6275] tabular-nums">
+                          <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span>
+                            {formatPrepTimeBadge(item.item_type, item.prep_time_minutes, language)}
+                          </span>
+                        </span>
+                      </div>
+
+                      {isOutOfStock ? (
+                        <p className="text-xs font-semibold text-[#C03B2B]">
+                          {t('itemCurrentlyUnavailableMsg')}
+                        </p>
+                      ) : (
+                        <p className="text-xs text-[#5A6275] tabular-nums">
+                          ₹{item.price} × {quantity} ={' '}
+                          <strong className="text-[#17378C]">₹{item.price * quantity}</strong>
+                        </p>
+                      )}
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2.5 self-end sm:self-center">
-                    <div className="inline-flex items-center rounded-full bg-[#17378C] text-white px-0.5">
+                    <div
+                      className={`inline-flex items-center rounded-full px-0.5 ${
+                        isOutOfStock ? 'bg-[#D4CCC0] text-[#5A6275]' : 'bg-[#17378C] text-white'
+                      }`}
+                    >
                       <button
                         type="button"
                         onClick={() => onChangeQuantity(item.id, -1)}
@@ -481,9 +661,10 @@ export function StudentCartTab({
                       </span>
                       <button
                         type="button"
+                        disabled={isOutOfStock}
                         onClick={() => onChangeQuantity(item.id, 1)}
                         aria-label={`${displayName} +`}
-                        className="min-h-[44px] min-w-[44px] flex items-center justify-center hover:bg-white/15 rounded-full transition-colors cursor-pointer"
+                        className="min-h-[44px] min-w-[44px] flex items-center justify-center hover:bg-white/15 disabled:opacity-40 rounded-full transition-colors cursor-pointer disabled:cursor-not-allowed"
                       >
                         <Plus className="w-4 h-4" aria-hidden="true" />
                       </button>
@@ -508,6 +689,30 @@ export function StudentCartTab({
             <div className="flex items-center justify-between border-b border-[#E4DDD0] pb-3.5">
               <span className="text-sm font-medium text-[#5A6275]">{t('cartTotalLabel')}</span>
               <span className="text-2xl font-bold text-[#17378C] tabular-nums">₹{totalAmount}</span>
+            </div>
+
+            {/* Estimated Order Preparation Time Card */}
+            <div
+              className={`rounded-2xl border p-3.5 space-y-1 ${
+                cartPrepSummary.hasMadeToOrder
+                  ? 'bg-[#FFF9ED] border-[#E5A11E]/50 text-[#8C5308]'
+                  : 'bg-[#EEF6F2] border-[#1B6B4A]/25 text-[#14583B]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold">
+                  <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{t('estimatedOrderPrepLabel')}</span>
+                </span>
+                <span className="text-xs sm:text-sm font-bold tabular-nums text-right">
+                  {formatOrderEstimatedPrep(
+                    cartPrepSummary.estimatedPrepMinutes,
+                    cartPrepSummary.hasMadeToOrder,
+                    language
+                  )}
+                </span>
+              </div>
+              <p className="text-[11px] opacity-85 leading-snug">{t('prepTimeDisclaimer')}</p>
             </div>
 
             {/* Payment Method Selector */}

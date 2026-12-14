@@ -1,29 +1,47 @@
 // Admin laptop interface coordinating date-filtered Firestore reports, menu management, Google Drive Picker, user roles, and CSV downloads.
 
-import { BarChart3, BookOpen, Landmark, LifeBuoy, Users } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { BarChart3, BookOpen, ClipboardCheck, FileSpreadsheet, Landmark, LifeBuoy, Mail, Power, Recycle, Users } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AdminAvailabilityTab } from '../components/AdminAvailabilityTab';
 import { AdminDashboardTab } from '../components/AdminDashboardTab';
+import { AdminGmailTab } from '../components/AdminGmailTab';
 import { AdminMenuTab } from '../components/AdminMenuTab';
 import { AdminPaymentsTab } from '../components/AdminPaymentsTab';
+import { AdminSheetsTab } from '../components/AdminSheetsTab';
 import { AdminSupportTab } from '../components/AdminSupportTab';
 import { AdminUsersTab } from '../components/AdminUsersTab';
+import { AdminWasteTab } from '../components/AdminWasteTab';
 import { AppShell, type NavItem } from '../components/AppShell';
+import { StaffOrdersTab } from '../components/StaffOrdersTab';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import type { AuthUser, UserRole } from '../lib/api';
 import {
+  advanceOrderStatus,
+  cancelOrder,
+  cancelPendingOrder,
+  confirmOrderPayment,
+  confirmPendingOrderPayment,
   createMenuItem,
   exportOrdersCsvString,
   exportWasteCsvString,
   fetchAdminReportData,
+  fetchStaffPendingOrders,
   getTodayIsoDate,
   isMenuSeeded,
+  isPendingServerOrder,
   listAllUsers,
   listMenuItems,
   replyToStudentReview,
   seedInitialMenu,
   subscribeAllReviewsAdmin,
   subscribeAllSupportTickets,
+  subscribeMenuItems,
+  subscribeStaffOrders,
+  syncMenuAvailabilityToServer,
+  syncSingleMenuAvailabilityToServer,
+  toggleMenuAvailability,
+  triggerOrderNotification,
   updateMenuItem,
   updateSupportTicketResponse,
   updateUserRole,
@@ -44,7 +62,10 @@ import type {
   AdminPaymentLedgerResponse,
   AdminReportData,
   MenuItem,
+  MenuItemType,
   MerchantSettlementAccount,
+  OrderRecord,
+  OrderStatus,
   PaymentConfig,
   ReviewRecord,
   SupportTicketRecord,
@@ -54,18 +75,28 @@ import type {
 const ALLOWED_DRIVE_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 
+type AdminTabId =
+  | 'overview'
+  | 'orders'
+  | 'payments'
+  | 'waste'
+  | 'sheets'
+  | 'gmail'
+  | 'availability'
+  | 'menu'
+  | 'users'
+  | 'support';
+
 interface AdminHomeProps {
   onLogout: () => void;
-  initialTab?: 'overview' | 'payments' | 'menu' | 'users' | 'support';
+  initialTab?: AdminTabId;
 }
 
 export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps) {
   const { user, getIdToken, authorizeGooglePicker, clearGoogleAccessToken } = useAuth();
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'payments' | 'menu' | 'users' | 'support'>(
-    initialTab
-  );
+  const [activeTab, setActiveTab] = useState<AdminTabId>(initialTab);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -82,6 +113,7 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
   const [menuError, setMenuError] = useState<string | null>(null);
   const [canSeedMenu, setCanSeedMenu] = useState(false);
   const [isSeedingMenu, setIsSeedingMenu] = useState(false);
+  const [togglingItemId, setTogglingItemId] = useState<string | null>(null);
 
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [isUsersLoading, setIsUsersLoading] = useState(true);
@@ -96,6 +128,19 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
   const [studentReviews, setStudentReviews] = useState<ReviewRecord[]>([]);
   const [isSupportLoading, setIsSupportLoading] = useState(true);
   const [supportError, setSupportError] = useState<string | null>(null);
+
+  const [firestoreOrders, setFirestoreOrders] = useState<OrderRecord[]>([]);
+  const [pendingOrders, setPendingOrders] = useState<OrderRecord[]>([]);
+  const [isOrdersLoading, setIsOrdersLoading] = useState(true);
+  const [ordersError, setOrdersError] = useState<string | null>(null);
+  const [ordersSuccess, setOrdersSuccess] = useState<string | null>(null);
+  const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
+  const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [highlightedIds, setHighlightedIds] = useState<Set<string>>(new Set());
+  const [pulsingNewIds, setPulsingNewIds] = useState<Set<string>>(new Set());
+
+  const seenOrderIdsRef = useRef<Set<string>>(new Set());
+  const hasLoadedOrdersRef = useRef(false);
 
   const loadReport = useCallback(
     async (dateStr: string) => {
@@ -121,12 +166,65 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
       setMenuItems(items);
       setCanSeedMenu(items.length === 0 && !seeded);
       setMenuError(null);
+      const idToken = await getIdToken();
+      if (idToken && items.length > 0) {
+        void syncMenuAvailabilityToServer(idToken, items);
+      }
     } catch {
       setMenuError(t('errorGeneric'));
     } finally {
       setIsMenuLoading(false);
     }
-  }, [user, t]);
+  }, [user, getIdToken, t]);
+
+  // Live Firestore subscription for menu items so Availability changes sync in real time with Staff & Students.
+  useEffect(() => {
+    if (!user) return;
+    setIsMenuLoading(true);
+    let cancelled = false;
+
+    void isMenuSeeded()
+      .then((seeded) => {
+        if (!cancelled) {
+          setCanSeedMenu((prev) => prev && !seeded);
+        }
+      })
+      .catch(() => {
+        // Non-fatal seed marker check.
+      });
+
+    const unsubscribe = subscribeMenuItems(
+      true,
+      (liveItems) => {
+        setMenuItems(liveItems);
+        setMenuError(null);
+        setIsMenuLoading(false);
+        if (liveItems.length > 0) {
+          setCanSeedMenu(false);
+          void getIdToken().then((idToken) => {
+            if (idToken) {
+              void syncMenuAvailabilityToServer(idToken, liveItems);
+            }
+          });
+        } else {
+          void isMenuSeeded()
+            .then((seeded) => {
+              if (!cancelled) setCanSeedMenu(!seeded);
+            })
+            .catch(() => {});
+        }
+      },
+      () => {
+        setMenuError(t('errorGeneric'));
+        setIsMenuLoading(false);
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [user, getIdToken, t]);
 
   const loadUsers = useCallback(async () => {
     if (!user) return;
@@ -165,10 +263,9 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
   }, [loadReport, selectedDate]);
 
   useEffect(() => {
-    void loadMenu();
     void loadUsers();
     void loadPayments();
-  }, [loadMenu, loadUsers, loadPayments]);
+  }, [loadUsers, loadPayments]);
 
   useEffect(() => {
     if (!user) return;
@@ -201,6 +298,264 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
     };
   }, [user, t]);
 
+  // Live Firestore listener for incoming canteen orders so Admin can accept and manage orders directly.
+  useEffect(() => {
+    if (!user) return;
+    setIsOrdersLoading(true);
+    const unsubscribe = subscribeStaffOrders(
+      (fetched) => {
+        if (hasLoadedOrdersRef.current) {
+          const newlyArrived: string[] = [];
+          for (const order of fetched) {
+            if (!seenOrderIdsRef.current.has(order.id) && order.status === 'received') {
+              newlyArrived.push(order.id);
+            }
+          }
+          if (newlyArrived.length > 0) {
+            setHighlightedIds((prev) => {
+              const next = new Set(prev);
+              for (const id of newlyArrived) next.add(id);
+              return next;
+            });
+            setPulsingNewIds((prev) => {
+              const next = new Set(prev);
+              for (const id of newlyArrived) next.add(id);
+              return next;
+            });
+            window.setTimeout(() => {
+              setPulsingNewIds((prev) => {
+                const next = new Set(prev);
+                for (const id of newlyArrived) next.delete(id);
+                return next;
+              });
+            }, 3000);
+          }
+        }
+
+        const nextSeen = new Set<string>();
+        for (const order of fetched) {
+          nextSeen.add(order.id);
+        }
+        seenOrderIdsRef.current = nextSeen;
+        hasLoadedOrdersRef.current = true;
+
+        setFirestoreOrders(fetched);
+        setOrdersError(null);
+        setIsOrdersLoading(false);
+      },
+      () => {
+        setOrdersError(t('errorGeneric'));
+        setIsOrdersLoading(false);
+      }
+    );
+
+    return unsubscribe;
+  }, [user, ordersRefreshKey, t]);
+
+  const loadPendingOrders = useCallback(async () => {
+    if (!user) return;
+    const token = await getIdToken();
+    const list = await fetchStaffPendingOrders(token);
+    setPendingOrders(list);
+  }, [user, getIdToken]);
+
+  useEffect(() => {
+    void loadPendingOrders();
+  }, [loadPendingOrders, ordersRefreshKey]);
+
+  useEffect(() => {
+    if (!user) return;
+    const intervalMs = activeTab === 'orders' ? 6000 : 15000;
+    const timer = window.setInterval(() => {
+      void loadPendingOrders();
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [user, activeTab, loadPendingOrders]);
+
+  const liveOrders = useMemo<OrderRecord[]>(() => {
+    const confirmedIds = new Set(firestoreOrders.map((o) => o.id));
+    const confirmedNumbers = new Set(firestoreOrders.map((o) => o.order_number));
+    const uniquePending = pendingOrders.filter(
+      (o) =>
+        !confirmedNumbers.has(o.order_number) &&
+        !(o.confirmed_order_id && confirmedIds.has(o.confirmed_order_id))
+    );
+    return [...uniquePending, ...firestoreOrders];
+  }, [firestoreOrders, pendingOrders]);
+
+  const showOrdersSuccess = useCallback((message: string) => {
+    setOrdersSuccess(message);
+    window.setTimeout(() => {
+      setOrdersSuccess((prev) => (prev === message ? null : prev));
+    }, 3500);
+  }, []);
+
+  async function handleConfirmOrderPayment(order: OrderRecord) {
+    if (!user) return;
+    setBusyOrderId(order.id);
+    setOrdersError(null);
+    setOrdersSuccess(null);
+    try {
+      if (isPendingServerOrder(order.id)) {
+        const idToken = await getIdToken();
+        if (!idToken) {
+          setOrdersError(t('errorGeneric'));
+          return;
+        }
+        const result = await confirmPendingOrderPayment({
+          mode: 'staff',
+          idToken,
+          actorUid: user.uid,
+          order,
+          paymentMethod: order.payment_method,
+          language,
+        });
+        if (!result.ok) {
+          const names = result.unavailableItems
+            .map((entry) => (language === 'hi' ? entry.name_hi : entry.name_en))
+            .join(', ');
+          setOrdersError(`${t('errorItemsUnavailable')} ${names}`);
+          await loadMenu();
+          return;
+        }
+        setPendingOrders((prev) => prev.filter((o) => o.id !== order.id));
+        showOrdersSuccess(`${t('adminOrderAcceptedNotice')} (#${order.order_number})`);
+        void loadPayments();
+        void loadReport(selectedDate);
+        return;
+      }
+
+      const confirmed = await confirmOrderPayment(order.id, {
+        paymentMethod: order.payment_method,
+      });
+
+      const updatedOrder: OrderRecord = {
+        ...order,
+        status: 'received',
+        payment_status: 'paid',
+        payment_method: confirmed.paymentMethod,
+        payment_ref: confirmed.paymentRef,
+      };
+
+      showOrdersSuccess(`${t('adminOrderAcceptedNotice')} (#${order.order_number})`);
+      void loadPayments();
+      void loadReport(selectedDate);
+
+      void getIdToken().then((idToken) =>
+        triggerOrderNotification({
+          idToken,
+          order: updatedOrder,
+          event: 'received',
+          language,
+        })
+      );
+    } catch {
+      setOrdersError(t('errorGeneric'));
+    } finally {
+      setBusyOrderId(null);
+    }
+  }
+
+  async function handleAdvanceOrder(orderId: string, currentStatus: OrderStatus) {
+    if (!user) return;
+    setBusyOrderId(orderId);
+    setOrdersError(null);
+    setOrdersSuccess(null);
+    const targetOrder = liveOrders.find((o) => o.id === orderId);
+    const nextStatus: OrderStatus | null =
+      currentStatus === 'received'
+        ? 'preparing'
+        : currentStatus === 'preparing'
+          ? 'ready'
+          : currentStatus === 'ready'
+            ? 'collected'
+            : null;
+
+    try {
+      await advanceOrderStatus(orderId, currentStatus);
+      setHighlightedIds((prev) => {
+        if (!prev.has(orderId)) return prev;
+        const next = new Set(prev);
+        next.delete(orderId);
+        return next;
+      });
+      setPulsingNewIds((prev) => {
+        if (!prev.has(orderId)) return prev;
+        const next = new Set(prev);
+        next.delete(orderId);
+        return next;
+      });
+
+      if (targetOrder) {
+        if (currentStatus === 'received') {
+          showOrdersSuccess(`${t('adminOrderAcceptedNotice')} (#${targetOrder.order_number})`);
+        }
+        if (nextStatus === 'ready' || nextStatus === 'collected') {
+          void getIdToken().then((idToken) =>
+            triggerOrderNotification({
+              idToken,
+              order: { ...targetOrder, status: nextStatus },
+              event: nextStatus,
+              language,
+            })
+          );
+        }
+      }
+      void loadReport(selectedDate);
+    } catch {
+      setOrdersError(t('errorGeneric'));
+    } finally {
+      setBusyOrderId(null);
+    }
+  }
+
+  async function handleCancelOrder(orderId: string) {
+    if (!user) return;
+    setBusyOrderId(orderId);
+    setOrdersError(null);
+    setOrdersSuccess(null);
+    const targetOrder = liveOrders.find((o) => o.id === orderId);
+    try {
+      if (isPendingServerOrder(orderId)) {
+        const idToken = await getIdToken();
+        if (!idToken) throw new Error('missing_token');
+        await cancelPendingOrder(orderId, idToken, language);
+        setPendingOrders((prev) => prev.filter((o) => o.id !== orderId));
+        return;
+      }
+
+      await cancelOrder(orderId);
+      setHighlightedIds((prev) => {
+        if (!prev.has(orderId)) return prev;
+        const next = new Set(prev);
+        next.delete(orderId);
+        return next;
+      });
+      setPulsingNewIds((prev) => {
+        if (!prev.has(orderId)) return prev;
+        const next = new Set(prev);
+        next.delete(orderId);
+        return next;
+      });
+
+      if (targetOrder) {
+        void getIdToken().then((idToken) =>
+          triggerOrderNotification({
+            idToken,
+            order: { ...targetOrder, status: 'cancelled' },
+            event: 'cancelled',
+            language,
+          })
+        );
+      }
+      void loadReport(selectedDate);
+    } catch {
+      setOrdersError(t('errorGeneric'));
+    } finally {
+      setBusyOrderId(null);
+    }
+  }
+
   async function handleSeedMenu() {
     if (!user) return;
     setIsSeedingMenu(true);
@@ -221,8 +576,9 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
     const filename = kind === 'orders' ? 'mealo-orders.csv' : 'mealo-waste-records.csv';
 
     try {
+      const idToken = kind === 'orders' ? await getIdToken() : null;
       const csvText =
-        kind === 'orders' ? await exportOrdersCsvString(users) : await exportWasteCsvString();
+        kind === 'orders' ? await exportOrdersCsvString(users, idToken) : await exportWasteCsvString();
       const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -345,12 +701,32 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
     price: number;
     image_path?: string | null;
     is_available: boolean;
+    out_of_stock?: boolean;
+    item_type?: MenuItemType;
+    prep_time_minutes?: number;
+    description?: string;
   }): Promise<boolean> {
     if (!user) return false;
     setMenuError(null);
     try {
-      await createMenuItem(payload);
-      await loadMenu();
+      const createdId = await createMenuItem(payload);
+      const idToken = await getIdToken();
+      if (idToken) {
+        const outOfStock =
+          typeof payload.out_of_stock === 'boolean' ? payload.out_of_stock : !payload.is_available;
+        const itemType = payload.item_type ?? 'ready_to_serve';
+        const prepTimeMinutes =
+          itemType === 'made_to_order' ? payload.prep_time_minutes ?? 10 : 0;
+        void syncSingleMenuAvailabilityToServer(idToken, {
+          itemId: createdId,
+          nameEn: payload.name_en,
+          nameHi: payload.name_hi,
+          outOfStock,
+          isActive: true,
+          itemType,
+          prepTimeMinutes,
+        });
+      }
       return true;
     } catch {
       setMenuError(t('errorGeneric'));
@@ -368,18 +744,74 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
       price?: number;
       image_path?: string | null;
       is_available?: boolean;
+      out_of_stock?: boolean;
       is_active?: boolean;
+      item_type?: MenuItemType;
+      prep_time_minutes?: number;
+      description?: string;
     }
   ): Promise<boolean> {
     if (!user) return false;
     setMenuError(null);
     try {
       await updateMenuItem(itemId, payload);
-      await loadMenu();
+      const existing = menuItems.find((item) => item.id === itemId);
+      const idToken = await getIdToken();
+      if (idToken && existing) {
+        const nextOutOfStock =
+          typeof payload.out_of_stock === 'boolean'
+            ? payload.out_of_stock
+            : typeof payload.is_available === 'boolean'
+              ? !payload.is_available
+              : existing.out_of_stock;
+        const nextType = payload.item_type ?? existing.item_type;
+        const nextPrep =
+          nextType === 'ready_to_serve'
+            ? 0
+            : typeof payload.prep_time_minutes === 'number'
+              ? payload.prep_time_minutes
+              : existing.prep_time_minutes;
+        void syncSingleMenuAvailabilityToServer(idToken, {
+          itemId,
+          nameEn: payload.name_en ?? existing.name_en,
+          nameHi: payload.name_hi ?? existing.name_hi,
+          outOfStock: nextOutOfStock,
+          isActive: typeof payload.is_active === 'boolean' ? payload.is_active : existing.is_active === 1,
+          itemType: nextType,
+          prepTimeMinutes: nextPrep,
+        });
+      }
       return true;
     } catch {
       setMenuError(t('errorGeneric'));
       return false;
+    }
+  }
+
+  async function handleToggleOutOfStock(item: MenuItem, nextOutOfStock: boolean): Promise<boolean> {
+    if (!user) return false;
+    setTogglingItemId(item.id);
+    setMenuError(null);
+    try {
+      await toggleMenuAvailability(item.id, !nextOutOfStock);
+      const idToken = await getIdToken();
+      if (idToken) {
+        void syncSingleMenuAvailabilityToServer(idToken, {
+          itemId: item.id,
+          nameEn: item.name_en,
+          nameHi: item.name_hi,
+          outOfStock: nextOutOfStock,
+          isActive: item.is_active === 1,
+          itemType: item.item_type,
+          prepTimeMinutes: item.prep_time_minutes,
+        });
+      }
+      return true;
+    } catch {
+      setMenuError(t('errorGeneric'));
+      return false;
+    } finally {
+      setTogglingItemId(null);
     }
   }
 
@@ -484,9 +916,24 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
     }
   }
 
+  const openOrderCount = liveOrders.filter(
+    (o) =>
+      o.status === 'pending_payment' ||
+      o.status === 'received' ||
+      o.status === 'preparing' ||
+      o.status === 'ready'
+  ).length;
+  const ordersNavLabel =
+    openOrderCount > 0 ? `${t('navAdminOrders')} (${openOrderCount})` : t('navAdminOrders');
+
   const navItems: NavItem[] = [
     { id: 'overview', label: t('navOverview'), icon: <BarChart3 className="w-4 h-4" aria-hidden="true" /> },
+    { id: 'orders', label: ordersNavLabel, icon: <ClipboardCheck className="w-4 h-4" aria-hidden="true" /> },
     { id: 'payments', label: t('navPayments'), icon: <Landmark className="w-4 h-4" aria-hidden="true" /> },
+    { id: 'waste', label: t('navAdminWaste'), icon: <Recycle className="w-4 h-4" aria-hidden="true" /> },
+    { id: 'sheets', label: t('navAdminSheets'), icon: <FileSpreadsheet className="w-4 h-4" aria-hidden="true" /> },
+    { id: 'gmail', label: t('navAdminGmail'), icon: <Mail className="w-4 h-4" aria-hidden="true" /> },
+    { id: 'availability', label: t('navItemAvailability'), icon: <Power className="w-4 h-4" aria-hidden="true" /> },
     { id: 'menu', label: t('navMenuManage'), icon: <BookOpen className="w-4 h-4" aria-hidden="true" /> },
     { id: 'users', label: t('navUsers'), icon: <Users className="w-4 h-4" aria-hidden="true" /> },
     { id: 'support', label: t('navAdminSupport'), icon: <LifeBuoy className="w-4 h-4" aria-hidden="true" /> },
@@ -496,7 +943,7 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
     <AppShell
       navItems={navItems}
       activeTab={activeTab}
-      onTabChange={(tab) => setActiveTab(tab as 'overview' | 'payments' | 'menu' | 'users' | 'support')}
+      onTabChange={(tab) => setActiveTab(tab as AdminTabId)}
       onLogout={onLogout}
       variant="desktop-sidebar"
     >
@@ -513,6 +960,30 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
           onDateChange={(nextDate) => setSelectedDate(nextDate)}
           onResetToday={() => setSelectedDate(getTodayIsoDate())}
           onExportCsv={handleExportCsv}
+          openOrdersCount={openOrderCount}
+          onOpenOrders={() => setActiveTab('orders')}
+        />
+      )}
+
+      {activeTab === 'orders' && (
+        <StaffOrdersTab
+          orders={liveOrders}
+          isLoading={isOrdersLoading}
+          errorMessage={ordersError}
+          successMessage={ordersSuccess}
+          highlightedIds={highlightedIds}
+          pulsingNewIds={pulsingNewIds}
+          busyOrderId={busyOrderId}
+          title={t('adminOrdersTitle')}
+          helper={t('adminOrdersHelper')}
+          portalMode="admin"
+          onRefresh={() => {
+            setOrdersRefreshKey((k) => k + 1);
+            void loadPendingOrders();
+          }}
+          onConfirmPayment={(order) => void handleConfirmOrderPayment(order)}
+          onAdvanceOrder={(orderId, currentStatus) => void handleAdvanceOrder(orderId, currentStatus)}
+          onCancelOrder={(orderId) => void handleCancelOrder(orderId)}
         />
       )}
 
@@ -529,6 +1000,16 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
         />
       )}
 
+      {activeTab === 'availability' && (
+        <AdminAvailabilityTab
+          items={menuItems}
+          isLoading={isMenuLoading}
+          errorMessage={menuError}
+          togglingItemId={togglingItemId}
+          onToggleOutOfStock={handleToggleOutOfStock}
+        />
+      )}
+
       {activeTab === 'menu' && (
         <AdminMenuTab
           items={menuItems}
@@ -536,9 +1017,11 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
           errorMessage={menuError}
           canSeedMenu={canSeedMenu}
           isSeedingMenu={isSeedingMenu}
+          togglingItemId={togglingItemId}
           onSeedMenu={handleSeedMenu}
           onCreateItem={handleCreateMenuItem}
           onUpdateItem={handleUpdateMenuItem}
+          onToggleOutOfStock={handleToggleOutOfStock}
           onUploadImage={handleUploadMenuImage}
           onPickImageFromDrive={handlePickMenuImageFromDrive}
         />
@@ -561,6 +1044,29 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
           errorMessage={supportError}
           onUpdateTicket={handleUpdateTicket}
           onUpdateReview={handleUpdateReview}
+        />
+      )}
+
+      {activeTab === 'waste' && (
+        <AdminWasteTab
+          users={users}
+          onChangeUserRole={handleChangeUserRole}
+        />
+      )}
+
+      {activeTab === 'sheets' && (
+        <AdminSheetsTab
+          users={users}
+          menuItems={menuItems}
+          onCreateMenuItem={handleCreateMenuItem}
+        />
+      )}
+
+      {activeTab === 'gmail' && (
+        <AdminGmailTab
+          users={users}
+          orders={liveOrders}
+          tickets={supportTickets}
         />
       )}
     </AppShell>

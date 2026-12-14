@@ -1,4 +1,4 @@
-// Client-side authenticated Direct UPI payment confirmation and merchant bank/QR configuration API helpers.
+// Client-side authenticated Direct UPI confirmation and merchant bank/QR configuration API helpers.
 
 import type { Language } from '../i18n';
 import type {
@@ -47,12 +47,23 @@ export async function confirmDirectUpiPayment(params: {
   const data = (await response.json().catch(() => ({}))) as {
     ok?: boolean;
     error?: string;
+    unavailableItems?: Array<{ id: string; name_en: string; name_hi: string }>;
     paymentRef?: string;
     merchant?: MerchantSettlementAccount;
     delivery?: OrderNotificationDelivery;
   };
 
   if (!response.ok || !data.ok || !data.paymentRef || !data.merchant) {
+    if (
+      response.status === 409 &&
+      data.error === 'items_unavailable' &&
+      Array.isArray(data.unavailableItems)
+    ) {
+      const names = data.unavailableItems
+        .map((item) => (params.language === 'hi' ? item.name_hi : item.name_en))
+        .join(', ');
+      throw new Error(`items_unavailable:${names}`);
+    }
     throw new Error(data.error || 'upi_confirm_failed');
   }
 

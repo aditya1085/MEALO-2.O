@@ -36,6 +36,8 @@ export interface PendingOrderItem {
   name_en: string;
   name_hi: string;
   image_path: string | null;
+  item_type?: 'ready_to_serve' | 'made_to_order';
+  prep_time_minutes?: number;
 }
 
 export interface PendingOrderRow {
@@ -55,6 +57,8 @@ export interface PendingOrderRow {
   order_date: string;
   items_summary: string;
   items_json: string;
+  estimated_prep_minutes?: number;
+  has_made_to_order?: number;
   created_at: string;
   updated_at: string;
 }
@@ -236,6 +240,17 @@ export function ensurePaymentTables(): void {
     );
   }
 
+  // Safe incremental column migrations for pending_orders preparation time metadata.
+  const pendingCols = (
+    db.prepare(`PRAGMA table_info(pending_orders)`).all() as Array<{ name: string }>
+  ).map((c) => c.name);
+  if (!pendingCols.includes('estimated_prep_minutes')) {
+    db.exec(`ALTER TABLE pending_orders ADD COLUMN estimated_prep_minutes INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!pendingCols.includes('has_made_to_order')) {
+    db.exec(`ALTER TABLE pending_orders ADD COLUMN has_made_to_order INTEGER NOT NULL DEFAULT 0`);
+  }
+
   const existingMerchant = db
     .prepare(`SELECT id FROM merchant_settlement_config WHERE id = 'default'`)
     .get();
@@ -407,9 +422,11 @@ function getFirebaseConfig(): { projectId: string; databaseId: string } {
   }
 }
 
+export type AppUserRole = 'student' | 'staff' | 'admin' | 'waste_collector';
+
 export async function fetchCallerFirestoreRole(
   req: AuthenticatedRequest
-): Promise<'student' | 'staff' | 'admin'> {
+): Promise<AppUserRole> {
   const user = req.firebaseUser;
   if (!user) return 'student';
 
@@ -436,7 +453,7 @@ export async function fetchCallerFirestoreRole(
       fields?: { role?: { stringValue?: string } };
     };
     const role = doc.fields?.role?.stringValue;
-    if (role === 'admin' || role === 'staff') {
+    if (role === 'admin' || role === 'staff' || role === 'waste_collector') {
       return role;
     }
     return 'student';

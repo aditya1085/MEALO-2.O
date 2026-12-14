@@ -30,6 +30,7 @@ import {
   listMenuItems,
   placeOrderPendingPayment,
   resolveOwnSupportTicket,
+  subscribeMenuItems,
   subscribePublishedReviews,
   subscribeStudentOrders,
   subscribeStudentTickets,
@@ -144,6 +145,25 @@ export function StudentHome({
     }
   }, [user, t]);
 
+  // Real-time Firestore listener on menu items so Admin Out-of-Stock toggles update Student Menu & Cart immediately.
+  useEffect(() => {
+    if (!user) return;
+    setIsMenuLoading(true);
+    const unsubscribe = subscribeMenuItems(
+      false,
+      (liveItems) => {
+        setMenuItems(liveItems);
+        setMenuError(null);
+        setIsMenuLoading(false);
+      },
+      () => {
+        setMenuError(t('errorGeneric'));
+        setIsMenuLoading(false);
+      }
+    );
+    return unsubscribe;
+  }, [user, t]);
+
   const loadPaymentConfig = useCallback(async () => {
     if (!user) return;
     const token = await getIdToken();
@@ -154,9 +174,8 @@ export function StudentHome({
   }, [user, getIdToken]);
 
   useEffect(() => {
-    void loadMenu();
     void loadPaymentConfig();
-  }, [loadMenu, loadPaymentConfig]);
+  }, [loadPaymentConfig]);
 
   // Live Firestore order listener for this student's orders + instant status transition notifications.
   useEffect(() => {
@@ -215,7 +234,10 @@ export function StudentHome({
         setActiveCheckoutOrder((prev) => {
           if (!prev) return prev;
           const updated = liveOrders.find(
-            (o) => o.id === prev.id || o.order_number === prev.order_number
+            (o) =>
+              o.id === prev.id ||
+              o.order_number === prev.order_number ||
+              (prev.confirmed_order_id && o.id === prev.confirmed_order_id)
           );
           return updated ?? prev;
         });
@@ -269,14 +291,6 @@ export function StudentHome({
     const token = await getIdToken();
     const list = await fetchMyPendingOrders(token);
     setPendingOrders(list);
-    setActiveCheckoutOrder((prev) => {
-      if (!prev) return prev;
-      const matched = list.find((o) => o.id === prev.id);
-      if (matched && matched.status !== prev.status) {
-        return matched;
-      }
-      return prev;
-    });
   }, [user, getIdToken]);
 
   useEffect(() => {
@@ -290,7 +304,7 @@ export function StudentHome({
     [pendingOrders, activeCheckoutOrder]
   );
 
-  // Poll pending-payment status every 6s while an unpaid order is active (e.g. awaiting counter cash confirmation).
+  // Poll pending-payment status every 6s while an unpaid order is active (awaiting UPI/counter confirmation).
   useEffect(() => {
     if (!user || !hasUnpaidPending) return;
     const timer = window.setInterval(() => {
@@ -300,8 +314,13 @@ export function StudentHome({
   }, [user, hasUnpaidPending, loadPendingOrders]);
 
   const orders = useMemo<OrderRecord[]>(() => {
+    const confirmedIds = new Set(firestoreOrders.map((o) => o.id));
     const confirmedNumbers = new Set(firestoreOrders.map((o) => o.order_number));
-    const uniquePending = pendingOrders.filter((o) => !confirmedNumbers.has(o.order_number));
+    const uniquePending = pendingOrders.filter(
+      (o) =>
+        !confirmedNumbers.has(o.order_number) &&
+        !(o.confirmed_order_id && confirmedIds.has(o.confirmed_order_id))
+    );
     return [...uniquePending, ...firestoreOrders].sort(
       (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)
     );
@@ -358,7 +377,7 @@ export function StudentHome({
   }
 
   function handleAddItem(item: MenuItem) {
-    if (item.is_available === 0) return;
+    if (item.is_available === 0 || item.out_of_stock) return;
     setActiveCheckoutOrder(null);
     setActiveCheckoutDelivery(null);
     setCartError(null);
@@ -372,6 +391,11 @@ export function StudentHome({
   function handleChangeQuantity(itemId: string, delta: number) {
     setCartError(null);
     if (delta > 0) {
+      const target = menuItems.find((item) => item.id === itemId);
+      if (!target || target.is_available === 0 || target.out_of_stock) {
+        setCartError(t('itemCurrentlyUnavailableMsg'));
+        return;
+      }
       setCartBumpTick((prev) => prev + 1);
     }
     setCartQuantities((prev) => {
@@ -391,6 +415,24 @@ export function StudentHome({
       const updated = { ...prev };
       delete updated[itemId];
       return updated;
+    });
+  }
+
+  function handleRemoveUnavailableItems() {
+    setCartError(null);
+    const unavailableIds = new Set(
+      menuItems
+        .filter((item) => item.is_available === 0 || item.out_of_stock)
+        .map((item) => item.id)
+    );
+    setCartQuantities((prev) => {
+      const next: Record<string, number> = {};
+      for (const [id, qty] of Object.entries(prev)) {
+        if (!unavailableIds.has(id)) {
+          next[id] = qty;
+        }
+      }
+      return next;
     });
   }
 
@@ -418,6 +460,12 @@ export function StudentHome({
 
   function mapUpiError(err: unknown): string {
     const code = err instanceof Error ? err.message : '';
+    if (code.startsWith('items_unavailable:')) {
+      const names = code.slice('items_unavailable:'.length).trim();
+      return names
+        ? `${t('itemCurrentlyUnavailableMsg')} (${names})`
+        : t('itemCurrentlyUnavailableMsg');
+    }
     if (code === 'invalid_upi_utr') return t('errorInvalidUpiUtr');
     if (code === 'utr_already_used') return t('errorUtrAlreadyUsed');
     if (code === 'merchant_upi_not_configured') return t('upiNotConfiguredNotice');
@@ -426,9 +474,9 @@ export function StudentHome({
   }
 
   // Direct UPI confirmation flow:
-  // 1) Student scans the exact-amount UPI QR in GPay/PhonePe/Paytm and enters their UPI UTR/Transaction ID.
-  // 2) Server validates order ownership, checks UTR uniqueness, records transaction, and marks pending order paid.
-  // 3) Client commits the confirmed order to Firestore kitchen queue and links the confirmed ID.
+  // 1) Student scans the exact-amount UPI QR and enters their UPI UTR/Transaction ID.
+  // 2) Server validates order ownership, checks UTR uniqueness, records verified UPI transaction, and sends receipt email.
+  // 3) Client commits the confirmed paid order atomically to Firestore and links the Firestore ID back to SQLite.
   async function handleConfirmUpiPayment(pendingOrder: OrderRecord, utr: string) {
     if (!user) return;
     setConfirmingOrderId(pendingOrder.id);
@@ -467,17 +515,8 @@ export function StudentHome({
       }
 
       setPendingOrders((prev) => prev.filter((o) => o.id !== pendingOrder.id));
-      setActiveCheckoutOrder((prev) =>
-        prev && (prev.id === pendingOrder.id || prev.order_number === pendingOrder.order_number)
-          ? committed.order
-          : prev
-      );
+      setActiveCheckoutOrder(committed.order);
       setActiveCheckoutDelivery(confirmed.delivery);
-      setLiveAlert({
-        orderId: committed.order.id,
-        orderNumber: committed.order.order_number,
-        status: 'received',
-      });
     } catch (err) {
       const msg = mapUpiError(err);
       setCartError(msg);
@@ -489,6 +528,19 @@ export function StudentHome({
 
   async function handlePlaceOrder(params: { paymentMethod: 'upi' | 'cash_counter' }) {
     if (!user || cartLines.length === 0) return;
+
+    // Immediate client-side block if any item in the cart was toggled Out of Stock.
+    const outOfStockLines = cartLines.filter(
+      (line) => line.item.is_available === 0 || line.item.out_of_stock
+    );
+    if (outOfStockLines.length > 0) {
+      const names = outOfStockLines
+        .map((line) => (language === 'hi' ? line.item.name_hi : line.item.name_en))
+        .join(', ');
+      setCartError(`${t('itemCurrentlyUnavailableMsg')} (${names})`);
+      return;
+    }
+
     setCartError(null);
     setIsPlacingOrder(true);
     setActiveCheckoutDelivery(null);
@@ -843,6 +895,7 @@ export function StudentHome({
             activeDelivery={activeCheckoutDelivery}
             onChangeQuantity={handleChangeQuantity}
             onRemoveItem={handleRemoveItem}
+            onRemoveUnavailableItems={handleRemoveUnavailableItems}
             onPlaceOrder={(payload) => void handlePlaceOrder(payload)}
             onConfirmUpiPayment={(order, utr) => void handleConfirmUpiPayment(order, utr)}
             onGoToMenu={() => {
@@ -870,6 +923,7 @@ export function StudentHome({
             onRefresh={() => {
               setOrdersRefreshKey((k) => k + 1);
               void loadPaymentConfig();
+              void loadPendingOrders();
             }}
             onConfirmUpiPayment={(order, utr) => void handleConfirmUpiPayment(order, utr)}
             onCancelOrder={(orderId) => void handleCancelOrder(orderId)}

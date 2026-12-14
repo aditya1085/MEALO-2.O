@@ -1,11 +1,13 @@
-// AI-assisted draft - reviewed by team
-// Admin menu management: add items in English & Hindi, edit items/prices, upload photos, and hide or restore items.
+// Admin menu management: add/edit items in English & Hindi, configure Item Type (Ready to Serve / Made to Order),
+// Standard Preparation Time, Out of Stock status, Description, upload/Drive photos, and hide or restore items.
 
 import {
   AlertCircle,
   CheckCircle2,
+  Clock,
   Eye,
   EyeOff,
+  Flame,
   FolderOpen,
   Pencil,
   Plus,
@@ -13,10 +15,16 @@ import {
   Trash2,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useLanguage } from '../context/LanguageContext';
-import type { MenuItem } from '../lib/types';
+import {
+  DEFAULT_MADE_TO_ORDER_PRESETS,
+  formatPrepTimeBadge,
+  inferMenuItemMeta,
+} from '../lib/menuDefaults';
+import type { MenuItem, MenuItemType } from '../lib/types';
 import { FoodImage } from './FoodImage';
 
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
@@ -29,7 +37,10 @@ interface AdminMenuFormValues {
   category_hi: string;
   price: string;
   image_path: string | null;
-  is_available: boolean;
+  item_type: MenuItemType;
+  prep_time_minutes: string;
+  description: string;
+  out_of_stock: boolean;
 }
 
 const EMPTY_FORM: AdminMenuFormValues = {
@@ -39,7 +50,10 @@ const EMPTY_FORM: AdminMenuFormValues = {
   category_hi: '',
   price: '',
   image_path: null,
-  is_available: true,
+  item_type: 'ready_to_serve',
+  prep_time_minutes: '0',
+  description: '',
+  out_of_stock: false,
 };
 
 interface AdminMenuTabProps {
@@ -48,6 +62,7 @@ interface AdminMenuTabProps {
   errorMessage: string | null;
   canSeedMenu?: boolean;
   isSeedingMenu?: boolean;
+  togglingItemId?: string | null;
   onSeedMenu?: () => Promise<void>;
   onCreateItem: (payload: {
     name_en: string;
@@ -57,6 +72,10 @@ interface AdminMenuTabProps {
     price: number;
     image_path?: string | null;
     is_available: boolean;
+    out_of_stock?: boolean;
+    item_type?: MenuItemType;
+    prep_time_minutes?: number;
+    description?: string;
   }) => Promise<boolean>;
   onUpdateItem: (
     itemId: string,
@@ -68,9 +87,14 @@ interface AdminMenuTabProps {
       price?: number;
       image_path?: string | null;
       is_available?: boolean;
+      out_of_stock?: boolean;
       is_active?: boolean;
+      item_type?: MenuItemType;
+      prep_time_minutes?: number;
+      description?: string;
     }
   ) => Promise<boolean>;
+  onToggleOutOfStock?: (item: MenuItem, nextOutOfStock: boolean) => Promise<boolean>;
   onUploadImage: (file: File) => Promise<string>;
   onPickImageFromDrive?: () => Promise<{ image_path: string; driveFileName: string } | null>;
 }
@@ -81,9 +105,11 @@ export function AdminMenuTab({
   errorMessage,
   canSeedMenu = false,
   isSeedingMenu = false,
+  togglingItemId = null,
   onSeedMenu,
   onCreateItem,
   onUpdateItem,
+  onToggleOutOfStock,
   onUploadImage,
   onPickImageFromDrive,
 }: AdminMenuTabProps) {
@@ -91,6 +117,7 @@ export function AdminMenuTab({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [form, setForm] = useState<AdminMenuFormValues>(EMPTY_FORM);
+  const [userTouchedType, setUserTouchedType] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -100,6 +127,8 @@ export function AdminMenuTab({
 
   function startEdit(item: MenuItem) {
     setEditingItemId(item.id);
+    setUserTouchedType(true);
+    const isOutOfStock = Boolean(item.out_of_stock) || item.is_available === 0;
     setForm({
       name_en: item.name_en,
       name_hi: item.name_hi,
@@ -107,7 +136,10 @@ export function AdminMenuTab({
       category_hi: item.category_hi,
       price: String(item.price),
       image_path: item.image_path ?? null,
-      is_available: item.is_available === 1,
+      item_type: item.item_type,
+      prep_time_minutes: String(item.item_type === 'made_to_order' ? item.prep_time_minutes || 10 : 0),
+      description: item.description ?? '',
+      out_of_stock: isOutOfStock,
     });
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
@@ -118,11 +150,45 @@ export function AdminMenuTab({
 
   function cancelEdit() {
     setEditingItemId(null);
+    setUserTouchedType(false);
     setForm(EMPTY_FORM);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
     setValidationError(null);
+  }
+
+  function handleNameEnChange(value: string) {
+    setForm((prev) => {
+      if (!editingItemId && !userTouchedType && value.trim().length >= 3) {
+        const inferred = inferMenuItemMeta(value);
+        return {
+          ...prev,
+          name_en: value,
+          item_type: inferred.item_type,
+          prep_time_minutes: String(inferred.prep_time_minutes),
+        };
+      }
+      return { ...prev, name_en: value };
+    });
+  }
+
+  function handleItemTypeChange(nextType: MenuItemType) {
+    setUserTouchedType(true);
+    setForm((prev) => {
+      const currentPrep = Number(prev.prep_time_minutes);
+      const nextPrep =
+        nextType === 'ready_to_serve'
+          ? '0'
+          : Number.isFinite(currentPrep) && currentPrep > 0
+            ? String(currentPrep)
+            : String(inferMenuItemMeta(prev.name_en).prep_time_minutes || 10);
+      return {
+        ...prev,
+        item_type: nextType,
+        prep_time_minutes: nextPrep,
+      };
+    });
   }
 
   async function handleImageFileChange(event: ChangeEvent<HTMLInputElement>) {
@@ -174,13 +240,17 @@ export function AdminMenuTab({
     setValidationError(null);
 
     const priceNum = Number(form.price);
+    const parsedPrep =
+      form.item_type === 'made_to_order' ? Math.round(Number(form.prep_time_minutes)) : 0;
+
     if (
       !form.name_en.trim() ||
       !form.name_hi.trim() ||
       !form.category_en.trim() ||
       !form.category_hi.trim() ||
       !Number.isFinite(priceNum) ||
-      priceNum < 0
+      priceNum < 0 ||
+      (form.item_type === 'made_to_order' && (!Number.isFinite(parsedPrep) || parsedPrep < 1 || parsedPrep > 180))
     ) {
       setValidationError(t('adminMenuValidationError'));
       return;
@@ -188,6 +258,7 @@ export function AdminMenuTab({
 
     setIsSaving(true);
     try {
+      const isAvailable = !form.out_of_stock;
       const payload = {
         name_en: form.name_en.trim(),
         name_hi: form.name_hi.trim(),
@@ -195,7 +266,11 @@ export function AdminMenuTab({
         category_hi: form.category_hi.trim(),
         price: priceNum,
         image_path: form.image_path,
-        is_available: form.is_available,
+        is_available: isAvailable,
+        out_of_stock: form.out_of_stock,
+        item_type: form.item_type,
+        prep_time_minutes: form.item_type === 'made_to_order' ? parsedPrep : 0,
+        description: form.description.trim().slice(0, 300),
       };
 
       const ok =
@@ -205,6 +280,7 @@ export function AdminMenuTab({
 
       if (ok) {
         setEditingItemId(null);
+        setUserTouchedType(false);
         setForm(EMPTY_FORM);
         if (fileInputRef.current) {
           fileInputRef.current.value = '';
@@ -258,7 +334,7 @@ export function AdminMenuTab({
       {/* Add / Edit Menu Item Form */}
       <form
         onSubmit={handleSubmit}
-        className="bg-white border border-[#E4DDD0] rounded-3xl p-5 sm:p-6 space-y-4"
+        className="bg-white border border-[#E4DDD0] rounded-3xl p-5 sm:p-6 space-y-5"
       >
         <h2 className="text-base font-bold text-[#17378C]">
           {editingItemId !== null ? t('adminEditItemHeading') : t('adminAddItemHeading')}
@@ -273,7 +349,7 @@ export function AdminMenuTab({
               id="menu-name-en"
               type="text"
               value={form.name_en}
-              onChange={(e) => setForm((f) => ({ ...f, name_en: e.target.value }))}
+              onChange={(e) => handleNameEnChange(e.target.value)}
               className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl focus:outline-none focus:bg-white focus:border-[#17378C]"
             />
           </div>
@@ -332,17 +408,146 @@ export function AdminMenuTab({
             />
           </div>
 
-          <div className="flex items-end pb-2">
-            <label className="inline-flex items-center gap-2 text-sm font-medium text-[#1B243B] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={form.is_available}
-                onChange={(e) => setForm((f) => ({ ...f, is_available: e.target.checked }))}
-                className="w-4 h-4 accent-[#17378C]"
-              />
-              <span>{t('fieldAvailable')}</span>
-            </label>
+          {/* Out of Stock Status toggle */}
+          <div>
+            <span className="block text-xs font-semibold text-[#1B243B] mb-1">
+              {t('fieldOutOfStock')}
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={form.out_of_stock}
+              onClick={() => setForm((f) => ({ ...f, out_of_stock: !f.out_of_stock }))}
+              className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl border inline-flex items-center justify-between gap-2 text-xs font-bold cursor-pointer transition-colors ${
+                form.out_of_stock
+                  ? 'bg-[#FDF4F3] border-[#C03B2B]/40 text-[#A32A1C]'
+                  : 'bg-[#EEF6F2] border-[#1B6B4A]/30 text-[#14583B]'
+              }`}
+            >
+              <span>
+                {t('outOfStockLabel')}: {form.out_of_stock ? t('toggleOn') : t('toggleOff')}
+              </span>
+              <span
+                aria-hidden="true"
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors ${
+                  form.out_of_stock ? 'bg-[#C03B2B]' : 'bg-[#1B6B4A]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                    form.out_of_stock ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </span>
+            </button>
           </div>
+        </div>
+
+        {/* Item Type (Ready to Serve / Made to Order) + Standard Preparation Time */}
+        <div className="pt-3 border-t border-[#E4DDD0] grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div className="lg:col-span-6 space-y-2">
+            <span className="block text-xs font-semibold text-[#1B243B]">{t('fieldItemType')}</span>
+            <div className="grid grid-cols-2 gap-2.5" role="radiogroup" aria-label={t('fieldItemType')}>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={form.item_type === 'ready_to_serve'}
+                onClick={() => handleItemTypeChange('ready_to_serve')}
+                className={`min-h-[46px] px-3.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
+                  form.item_type === 'ready_to_serve'
+                    ? 'bg-[#EEF6F2] border-[#1B6B4A] text-[#14583B]'
+                    : 'bg-[#FAF7F0] border-[#E4DDD0] text-[#1B243B] hover:bg-[#EEF6F2]/50'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold">
+                  <Zap className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t('badgeReadyToServe')}</span>
+                </span>
+                <span className="block text-[11px] opacity-80 mt-0.5">0–2 min · Instant</span>
+              </button>
+
+              <button
+                type="button"
+                role="radio"
+                aria-checked={form.item_type === 'made_to_order'}
+                onClick={() => handleItemTypeChange('made_to_order')}
+                className={`min-h-[46px] px-3.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
+                  form.item_type === 'made_to_order'
+                    ? 'bg-[#FFF9ED] border-[#B36A0B] text-[#8C5308]'
+                    : 'bg-[#FAF7F0] border-[#E4DDD0] text-[#1B243B] hover:bg-[#FFF9ED]/60'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold">
+                  <Flame className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t('badgeMadeToOrder')}</span>
+                </span>
+                <span className="block text-[11px] opacity-80 mt-0.5">Freshly prepared</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="lg:col-span-6 space-y-2">
+            <label htmlFor="menu-prep-time" className="block text-xs font-semibold text-[#1B243B]">
+              {t('fieldPrepTime')}
+            </label>
+            {form.item_type === 'ready_to_serve' ? (
+              <div className="min-h-[46px] px-3.5 py-2 rounded-xl bg-[#EEF6F2] border border-[#1B6B4A]/25 text-xs font-semibold text-[#14583B] flex items-center gap-2">
+                <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{t('fieldPrepTimeInstantHint')}</span>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <input
+                  id="menu-prep-time"
+                  type="number"
+                  min={1}
+                  max={180}
+                  step="1"
+                  value={form.prep_time_minutes}
+                  onChange={(e) => {
+                    setUserTouchedType(true);
+                    setForm((f) => ({ ...f, prep_time_minutes: e.target.value }));
+                  }}
+                  className="w-full min-h-[42px] px-3.5 py-2 text-sm tabular-nums bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl focus:outline-none focus:bg-white focus:border-[#17378C]"
+                />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-semibold text-[#5A6275]">
+                    {t('quickPrepPresets')}
+                  </span>
+                  {DEFAULT_MADE_TO_ORDER_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setUserTouchedType(true);
+                        setForm((f) => ({ ...f, prep_time_minutes: String(preset.minutes) }));
+                      }}
+                      className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#FFF9ED] border border-[#E5A11E]/40 text-[#8C5308] hover:bg-[#FFF1D6] cursor-pointer tabular-nums"
+                    >
+                      {preset.label} ({preset.minutes}m)
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-[#5A6275]">{t('fieldPrepTimeHint')}</p>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Optional Description */}
+        <div>
+          <label htmlFor="menu-description" className="block text-xs font-semibold text-[#1B243B] mb-1">
+            {t('fieldDescription')}
+          </label>
+          <textarea
+            id="menu-description"
+            rows={2}
+            maxLength={300}
+            value={form.description}
+            onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
+            placeholder={t('fieldDescriptionPlaceholder')}
+            className="w-full px-3.5 py-2 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl focus:outline-none focus:bg-white focus:border-[#17378C] resize-y"
+          />
         </div>
 
         {/* Dish Photo Upload & 4:3 Preview */}
@@ -449,45 +654,110 @@ export function AdminMenuTab({
                 <tr className="border-b border-[#E4DDD0] bg-[#FAF7F0] text-xs font-bold text-[#5A6275]">
                   <th className="py-3 px-4 w-16">{t('fieldPhotoCol')}</th>
                   <th className="py-3 px-4">{t('fieldNameEn')}</th>
-                  <th className="py-3 px-4">{t('fieldNameHi')}</th>
+                  <th className="py-3 px-4">{t('colItemType')}</th>
                   <th className="py-3 px-4">{t('fieldCategoryEn')}</th>
                   <th className="py-3 px-4 text-right">{t('fieldPrice')}</th>
+                  <th className="py-3 px-4 text-center">{t('colStockToggle')}</th>
                   <th className="py-3 px-4 text-right">{t('adminEditButton')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E4DDD0]">
                 {items.map((item) => {
                   const isHidden = item.is_active === 0;
+                  const isOutOfStock = Boolean(item.out_of_stock) || item.is_available === 0;
+                  const isMadeToOrder = item.item_type === 'made_to_order';
+                  const isBusy = togglingItemId === item.id;
+
                   return (
-                    <tr key={item.id} className={isHidden ? 'bg-[#F3EFE6] opacity-75' : 'hover:bg-[#FAF7F0]/70'}>
+                    <tr
+                      key={item.id}
+                      className={
+                        isHidden
+                          ? 'bg-[#F3EFE6] opacity-75'
+                          : isOutOfStock
+                            ? 'bg-[#FDF4F3]/70'
+                            : 'hover:bg-[#FAF7F0]/70'
+                      }
+                    >
                       <td className="py-2.5 px-4">
                         <div className="w-10">
                           <FoodImage
                             src={item.image_path}
                             alt={language === 'hi' ? item.name_hi : item.name_en}
                             compact
+                            dimmed={isOutOfStock}
                           />
                         </div>
                       </td>
-                      <td className="py-3 px-4 font-semibold text-[#1B243B]">
-                        {item.name_en}
-                        {isHidden && (
-                          <span className="ml-2 text-xs font-semibold text-[#C03B2B]">
-                            ({t('adminHiddenLabel')})
-                          </span>
-                        )}
-                        {item.is_available === 0 && !isHidden && (
-                          <span className="ml-2 text-xs font-semibold text-[#C03B2B]">
-                            · {t('soldOut')}
-                          </span>
-                        )}
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-[#1B243B]">
+                          {item.name_en}
+                          {isHidden && (
+                            <span className="ml-2 text-xs font-semibold text-[#C03B2B]">
+                              ({t('adminHiddenLabel')})
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-[#5A6275]">{item.name_hi}</div>
                       </td>
-                      <td className="py-3 px-4 text-[#1B243B]">{item.name_hi}</td>
-                      <td className="py-3 px-4 text-[#5A6275]">
+                      <td className="py-3 px-4">
+                        <div className="space-y-1">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                              isMadeToOrder
+                                ? 'bg-[#FFF5DF] text-[#8C5308]'
+                                : 'bg-[#EEF6F2] text-[#14583B]'
+                            }`}
+                          >
+                            {isMadeToOrder ? (
+                              <Flame className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <Zap className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            )}
+                            <span>
+                              {isMadeToOrder ? t('badgeMadeToOrder') : t('badgeReadyToServe')}
+                            </span>
+                          </span>
+                          <p className="text-[11px] text-[#5A6275] tabular-nums">
+                            {formatPrepTimeBadge(item.item_type, item.prep_time_minutes, language)}
+                          </p>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-[#5A6275] text-xs">
                         {item.category_en} / {item.category_hi}
                       </td>
                       <td className="py-3 px-4 text-right font-bold text-[#17378C] tabular-nums">
                         ₹{item.price}
+                      </td>
+                      <td className="py-3 px-4 text-center">
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={isOutOfStock}
+                          aria-label={`${item.name_en} — ${t('outOfStockLabel')}`}
+                          disabled={isBusy}
+                          onClick={() => {
+                            if (onToggleOutOfStock) {
+                              void onToggleOutOfStock(item, !isOutOfStock);
+                            } else {
+                              void onUpdateItem(item.id, {
+                                is_available: isOutOfStock,
+                                out_of_stock: !isOutOfStock,
+                              });
+                            }
+                          }}
+                          className={`min-h-[34px] px-3 py-1 rounded-full text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors ${
+                            isOutOfStock
+                              ? 'bg-[#C03B2B] border-[#C03B2B] text-white'
+                              : 'bg-[#EEF6F2] border-[#1B6B4A]/30 text-[#14583B] hover:bg-[#DCF0E6]'
+                          }`}
+                        >
+                          <span>
+                            {isOutOfStock
+                              ? `${t('outOfStockBadge')} (${t('toggleOn')})`
+                              : `${t('filterInStock')} (${t('toggleOff')})`}
+                          </span>
+                        </button>
                       </td>
                       <td className="py-3 px-4">
                         <div className="flex items-center justify-end gap-2">

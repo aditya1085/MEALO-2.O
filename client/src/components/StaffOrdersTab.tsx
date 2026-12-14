@@ -23,9 +23,13 @@ interface StaffOrdersTabProps {
   orders: OrderRecord[];
   isLoading: boolean;
   errorMessage: string | null;
+  successMessage?: string | null;
   highlightedIds: Set<string>;
   pulsingNewIds: Set<string>;
   busyOrderId: string | null;
+  title?: string;
+  helper?: string;
+  portalMode?: 'staff' | 'admin';
   onRefresh: () => void;
   onConfirmPayment: (order: OrderRecord) => void;
   onAdvanceOrder: (orderId: string, currentStatus: OrderStatus) => void;
@@ -84,9 +88,13 @@ export function StaffOrdersTab({
   orders,
   isLoading,
   errorMessage,
+  successMessage = null,
   highlightedIds,
   pulsingNewIds,
   busyOrderId,
+  title,
+  helper,
+  portalMode = 'staff',
   onRefresh,
   onConfirmPayment,
   onAdvanceOrder,
@@ -94,6 +102,7 @@ export function StaffOrdersTab({
 }: StaffOrdersTabProps) {
   const { language, t } = useLanguage();
   const [activeQueueTab, setActiveQueueTab] = useState<QueueTab>('new');
+  const [hasPickedTab, setHasPickedTab] = useState(false);
   const [confirmingCancelId, setConfirmingCancelId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -126,6 +135,15 @@ export function StaffOrdersTab({
     doneOrders.reverse();
     return { unpaidOrders, newOrders, preparingOrders, readyOrders, doneOrders };
   }, [orders]);
+
+  useEffect(() => {
+    if (hasPickedTab) return;
+    if (buckets.newOrders.length === 0 && buckets.unpaidOrders.length > 0) {
+      setActiveQueueTab('unpaid');
+    } else if (buckets.newOrders.length > 0 && activeQueueTab === 'unpaid') {
+      setActiveQueueTab('new');
+    }
+  }, [hasPickedTab, buckets.newOrders.length, buckets.unpaidOrders.length, activeQueueTab]);
 
   const queueTabs: Array<{ id: QueueTab; label: string; count: number; warn?: boolean }> = [
     {
@@ -166,8 +184,8 @@ export function StaffOrdersTab({
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-[#17378C]">{t('staffTitle')}</h1>
-          <p className="text-sm text-[#5A6275] mt-1">{t('staffHelper')}</p>
+          <h1 className="text-2xl font-bold text-[#17378C]">{title ?? t('staffTitle')}</h1>
+          <p className="text-sm text-[#5A6275] mt-1">{helper ?? t('staffHelper')}</p>
         </div>
 
         <div className="flex items-center gap-3">
@@ -194,6 +212,7 @@ export function StaffOrdersTab({
               role="tab"
               aria-selected={active}
               onClick={() => {
+                setHasPickedTab(true);
                 setConfirmingCancelId(null);
                 setActiveQueueTab(tab.id);
               }}
@@ -213,6 +232,16 @@ export function StaffOrdersTab({
           );
         })}
       </div>
+
+      {successMessage && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 p-3.5 rounded-2xl border border-[#1B6B4A]/30 bg-[#E8F5EE] text-sm font-semibold text-[#1B6B4A]"
+        >
+          <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
+          <span>{successMessage}</span>
+        </div>
+      )}
 
       {errorMessage && (
         <div
@@ -252,8 +281,14 @@ export function StaffOrdersTab({
             const forwardAction =
               order.status === 'received'
                 ? {
-                    label: t('staffStartPreparing'),
-                    buttonClass: 'bg-[#E5A11E] hover:bg-[#D18F14] active:bg-[#BC7E0E] text-[#1B243B]',
+                    label:
+                      portalMode === 'admin'
+                        ? t('adminAcceptOrderButton')
+                        : t('staffStartPreparing'),
+                    buttonClass:
+                      portalMode === 'admin'
+                        ? 'bg-[#1B6B4A] hover:bg-[#15563B] active:bg-[#10422D] text-white'
+                        : 'bg-[#E5A11E] hover:bg-[#D18F14] active:bg-[#BC7E0E] text-[#1B243B]',
                   }
                 : order.status === 'preparing'
                   ? {
@@ -281,7 +316,9 @@ export function StaffOrdersTab({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2 text-sm">
-                      <span className="text-xl font-bold text-[#17378C] tabular-nums">#{order.order_number}</span>
+                      <span className="text-xl font-bold text-[#17378C] tabular-nums">
+                        #{order.order_number}
+                      </span>
                       <span aria-hidden="true" className="text-[#5A6275]">·</span>
                       <span className="font-medium text-[#5A6275]">
                         {order.order_type === 'walk_in' ? t('orderTypeWalkIn') : t('orderTypeOnline')}
@@ -325,7 +362,7 @@ export function StaffOrdersTab({
                         {order.payment_status === 'paid'
                           ? t('paymentStatusPaid')
                           : t('paymentStatusPending')}
-                        {order.payment_ref ? ` (${order.payment_ref})` : ''}
+                        {order.payment_ref ? ` (Ref: ${order.payment_ref})` : ''}
                       </span>
                     </div>
                   </div>
@@ -342,8 +379,8 @@ export function StaffOrdersTab({
                 </div>
 
                 {isPendingPayment && (
-                  <div className="rounded-2xl bg-[#FFF3D6] border border-[#E5A11E]/50 px-3.5 py-2.5 flex items-center gap-2 text-xs font-semibold text-[#9A630A]">
-                    <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <div className="rounded-2xl bg-[#FFF3D6] border border-[#E5A11E]/50 px-3.5 py-2.5 flex items-start gap-2 text-xs font-semibold text-[#9A630A]">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                     <span>{t('staffUnpaidWarning')}</span>
                   </div>
                 )}
@@ -378,7 +415,13 @@ export function StaffOrdersTab({
                         className="flex-1 min-h-[52px] px-5 py-3 rounded-full bg-[#1B6B4A] hover:bg-[#15563B] active:bg-[#10422D] text-white text-base font-bold inline-flex items-center justify-center gap-2 transition-none cursor-pointer disabled:opacity-60"
                       >
                         <ShieldCheck className="w-5 h-5" aria-hidden="true" />
-                        <span>{isBusy ? t('staffConfirmingPayment') : t('staffConfirmPaymentButton')}</span>
+                        <span>
+                          {isBusy
+                            ? t('staffConfirmingPayment')
+                            : portalMode === 'admin'
+                              ? t('adminAcceptPaymentButton')
+                              : t('staffConfirmPaymentButton')}
+                        </span>
                       </button>
                     ) : (
                       forwardAction && (
@@ -391,7 +434,8 @@ export function StaffOrdersTab({
                           }}
                           className={`flex-1 min-h-[52px] px-5 py-3 rounded-full text-base font-bold inline-flex items-center justify-center gap-2 transition-none cursor-pointer disabled:opacity-60 ${forwardAction.buttonClass}`}
                         >
-                          {order.status === 'ready' ? (
+                          {order.status === 'ready' ||
+                          (portalMode === 'admin' && order.status === 'received') ? (
                             <CheckCircle2 className="w-5 h-5" aria-hidden="true" />
                           ) : (
                             <ArrowRight className="w-5 h-5" aria-hidden="true" />

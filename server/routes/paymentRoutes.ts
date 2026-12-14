@@ -1,4 +1,4 @@
-// Authenticated Direct UPI payment confirmation, merchant bank & QR configuration, and Admin payment ledger routes.
+// Authenticated Direct UPI QR confirmation, Canteen Merchant Bank Account settings, QR image upload, and Admin Payment Ledger routes.
 
 import { randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -7,8 +7,10 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 import multer from 'multer';
 import sharp from 'sharp';
 import { db } from '../../db/database.ts';
+import { asyncHandler } from '../asyncHandler.ts';
 import { requireFirebaseVerifiedUser, type AuthenticatedRequest } from '../firebaseAuth.ts';
 import { buildTrackOrderUrl, isMailerConfigured, sendOrderNotificationEmail } from '../mailer.ts';
+import { validateOrderItemsServerAvailability } from '../menuAvailabilityStore.ts';
 import {
   fetchCallerFirestoreRole,
   getMerchantSettlementAccount,
@@ -19,6 +21,7 @@ import {
   type PendingOrderRow,
   type PaymentTransactionRow,
 } from '../paymentStore.ts';
+import { claimOrderEmailDispatch, releaseOrderEmailDispatch } from '../wasteStore.ts';
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const IFSC_RE = /^[A-Z]{4}0[A-Z0-9]{6}$/;
@@ -56,25 +59,30 @@ function safelyDeleteOldQrImage(qrPublicPath: string): void {
 
 export const paymentRouter = Router();
 
-// Returns verified Canteen UPI & bank settlement details to signed-in users.
+// Returns verified Canteen UPI & bank settlement details to signed-in non-collector users.
 paymentRouter.get(
   '/config',
   requireFirebaseVerifiedUser,
-  (_req: AuthenticatedRequest, res: Response) => {
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const role = await fetchCallerFirestoreRole(req);
+    if (role === 'waste_collector') {
+      res.status(403).json({ error: 'forbidden_for_collector' });
+      return;
+    }
     const merchant = getMerchantSettlementAccount();
     const upiReady = UPI_RE.test(merchant.upi_id.trim());
     res.json({
       upiReady,
       merchant,
     });
-  }
+  })
 );
 
 // Admin updates the Canteen Merchant Settlement Account details shown transparently to students at checkout & on receipts.
 paymentRouter.put(
   '/merchant-account',
   requireFirebaseVerifiedUser,
-  async (req: AuthenticatedRequest, res: Response) => {
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const role = await fetchCallerFirestoreRole(req);
     if (role !== 'admin') {
       res.status(403).json({ error: 'admin_only' });
@@ -142,21 +150,21 @@ paymentRouter.put(
     });
 
     res.json({ ok: true, merchant: updated });
-  }
+  })
 );
 
 // Admin uploads an optional custom Canteen UPI QR code image (re-encoded cleanly via sharp into PNG with path confinement).
 paymentRouter.post(
   '/merchant-qr',
   requireFirebaseVerifiedUser,
-  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  asyncHandler<AuthenticatedRequest>(async (req, res, next) => {
     const role = await fetchCallerFirestoreRole(req);
     if (role !== 'admin') {
       res.status(403).json({ error: 'admin_only' });
       return;
     }
     next();
-  },
+  }),
   (req: Request, res: Response, next: NextFunction) => {
     qrUpload.single('qr')(req, res, (err: unknown) => {
       if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
@@ -174,7 +182,7 @@ paymentRouter.post(
       next();
     });
   },
-  async (req: Request, res: Response) => {
+  asyncHandler(async (req, res) => {
     if (!req.file || !req.file.buffer) {
       res.status(400).json({ error: 'missing_image' });
       return;
@@ -211,14 +219,14 @@ paymentRouter.post(
     } catch {
       res.status(400).json({ error: 'invalid_image_type' });
     }
-  }
+  })
 );
 
 // Admin removes custom uploaded QR image (auto-generated exact-amount UPI QR remains active).
 paymentRouter.delete(
   '/merchant-qr',
   requireFirebaseVerifiedUser,
-  async (req: AuthenticatedRequest, res: Response) => {
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const role = await fetchCallerFirestoreRole(req);
     if (role !== 'admin') {
       res.status(403).json({ error: 'admin_only' });
@@ -230,14 +238,19 @@ paymentRouter.delete(
       safelyDeleteOldQrImage(previousPath);
     }
     res.json({ ok: true, merchant });
-  }
+  })
 );
 
-// Confirm a student's Direct UPI payment using their UPI Transaction / UTR Reference ID, record in ledger, and unlock order confirmation.
+// Student confirms a Direct UPI QR payment by entering the UPI UTR / Transaction ID.
 paymentRouter.post(
   '/upi/confirm',
   requireFirebaseVerifiedUser,
-  async (req: AuthenticatedRequest, res: Response) => {
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const role = await fetchCallerFirestoreRole(req);
+    if (role === 'waste_collector') {
+      res.status(403).json({ error: 'forbidden_for_collector' });
+      return;
+    }
     const caller = req.firebaseUser!;
     const body = (req.body as Record<string, unknown>) ?? {};
 
@@ -273,51 +286,6 @@ paymentRouter.post(
       return;
     }
 
-    const duplicateRef = db
-      .prepare(`SELECT id FROM payment_transactions WHERE payment_ref = ? LIMIT 1`)
-      .get(utr);
-    if (duplicateRef) {
-      res.status(409).json({ error: 'utr_already_used' });
-      return;
-    }
-
-    const merchant = getMerchantSettlementAccount();
-    const nowIso = new Date().toISOString();
-
-    db.prepare(
-      `UPDATE pending_orders
-       SET status = 'received',
-           payment_status = 'paid',
-           payment_method = 'upi',
-           payment_ref = ?,
-           updated_at = ?
-       WHERE id = ?`
-    ).run(utr, nowIso, row.id);
-
-    const txRecord: PaymentTransactionRow = {
-      id: `tx_${randomUUID().replace(/-/g, '').slice(0, 20)}`,
-      pending_order_id: row.id,
-      confirmed_order_id: '',
-      order_number: row.order_number,
-      user_id: row.user_id,
-      customer_name: row.customer_name,
-      campus_id: row.campus_id,
-      amount: row.total_amount,
-      currency: 'INR',
-      payment_channel: 'upi',
-      payment_method: 'upi',
-      instrument_detail: `Direct UPI · ${merchant.upi_id}`,
-      payment_ref: utr,
-      status: 'verified',
-      settled_to_name: merchant.account_holder_name,
-      settled_to_bank: merchant.bank_name,
-      settled_to_account_last4: merchant.account_last4,
-      settled_to_ifsc: merchant.ifsc_code,
-      settled_to_upi: merchant.upi_id,
-      created_at: nowIso,
-    };
-    recordPaymentTransaction(txRecord);
-
     let items: PendingOrderItem[] = [];
     try {
       const parsed = JSON.parse(row.items_json);
@@ -326,33 +294,117 @@ paymentRouter.post(
       items = [];
     }
 
-    const recipientEmail = (row.notify_email || caller.email || '').trim().toLowerCase();
+    // Re-validate server-side item availability before confirming UPI payment.
+    const serverCheck = validateOrderItemsServerAvailability(items);
+    if (!serverCheck.ok) {
+      res.status(409).json({
+        error: 'items_unavailable',
+        unavailableItems: serverCheck.unavailableItems,
+      });
+      return;
+    }
+
+    const merchant = getMerchantSettlementAccount();
+    const nowIso = new Date().toISOString();
+
+    const commitUpiTx = db.transaction((): 'ok' | 'utr_already_used' | 'already_processed' => {
+      const duplicateTx = db
+        .prepare(`SELECT id FROM payment_transactions WHERE payment_ref = ? AND status = 'verified' LIMIT 1`)
+        .get(utr);
+      if (duplicateTx) {
+        return 'utr_already_used';
+      }
+
+      const updateRes = db
+        .prepare(
+          `UPDATE pending_orders
+           SET status = 'received',
+               payment_status = 'paid',
+               payment_method = 'upi',
+               payment_ref = ?,
+               updated_at = ?
+           WHERE id = ? AND status = 'pending_payment' AND payment_status = 'pending'`
+        )
+        .run(utr, nowIso, row.id);
+
+      if (updateRes.changes !== 1) {
+        return 'already_processed';
+      }
+
+      const txRecord: PaymentTransactionRow = {
+        id: `tx_${randomUUID().replace(/-/g, '').slice(0, 20)}`,
+        pending_order_id: row.id,
+        confirmed_order_id: '',
+        order_number: row.order_number,
+        user_id: row.user_id,
+        customer_name: row.customer_name,
+        campus_id: row.campus_id,
+        amount: row.total_amount,
+        currency: 'INR',
+        payment_channel: 'upi',
+        payment_method: 'upi',
+        instrument_detail: 'Direct UPI QR',
+        payment_ref: utr,
+        status: 'verified',
+        settled_to_name: merchant.account_holder_name,
+        settled_to_bank: merchant.bank_name,
+        settled_to_account_last4: merchant.account_last4,
+        settled_to_ifsc: merchant.ifsc_code,
+        settled_to_upi: merchant.upi_id,
+        created_at: nowIso,
+      };
+      recordPaymentTransaction(txRecord);
+      return 'ok';
+    });
+
+    const commitOutcome = commitUpiTx.immediate();
+    if (commitOutcome === 'utr_already_used') {
+      res.status(409).json({ error: 'utr_already_used' });
+      return;
+    }
+    if (commitOutcome === 'already_processed') {
+      res.status(409).json({ error: 'already_processed' });
+      return;
+    }
+
     const emailConfigured = isMailerConfigured();
     let emailSent = false;
-    if (recipientEmail && emailConfigured) {
-      const emailRes = await sendOrderNotificationEmail({
-        to: recipientEmail,
-        event: 'received',
-        orderId: row.id,
-        orderNumber: row.order_number,
-        orderType: row.order_type,
-        customerName: row.customer_name,
-        campusId: row.campus_id,
-        paymentMethod: 'upi',
-        paymentStatus: 'paid',
-        paymentRef: utr,
-        settledToLabel: `${merchant.account_holder_name} (${merchant.bank_name} •••• ${merchant.account_last4})`,
-        totalAmount: row.total_amount,
-        orderDate: row.order_date,
-        language,
-        trackOrderUrl: buildTrackOrderUrl(row.order_number),
-        items: items.map((line) => ({
-          name: language === 'hi' ? line.name_hi : line.name_en,
-          quantity: line.quantity,
-          unitPrice: line.unit_price,
-        })),
-      }).catch(() => ({ sent: false }));
-      emailSent = emailRes.sent;
+    if (row.notify_email && emailConfigured) {
+      const claimed = claimOrderEmailDispatch(row.order_number, 'received', row.notify_email);
+      if (claimed) {
+        const emailRes = await sendOrderNotificationEmail({
+          to: row.notify_email,
+          event: 'received',
+          orderId: row.id,
+          orderNumber: row.order_number,
+          orderType: row.order_type,
+          customerName: row.customer_name,
+          campusId: row.campus_id,
+          paymentMethod: 'upi',
+          paymentStatus: 'paid',
+          paymentRef: utr,
+          settledToLabel: `${merchant.account_holder_name} (${merchant.bank_name} •••• ${merchant.account_last4})`,
+          totalAmount: row.total_amount,
+          orderDate: row.order_date,
+          estimatedPrepMinutes: Number(row.estimated_prep_minutes ?? 0),
+          hasMadeToOrder: Number(row.has_made_to_order ?? 0) === 1,
+          language,
+          trackOrderUrl: buildTrackOrderUrl(row.order_number),
+          items: items.map((line) => ({
+            name: language === 'hi' ? line.name_hi : line.name_en,
+            quantity: line.quantity,
+            unitPrice: line.unit_price,
+            itemType: line.item_type,
+            prepTimeMinutes: line.prep_time_minutes,
+          })),
+        }).catch(() => ({ sent: false }));
+        emailSent = emailRes.sent;
+        if (!emailSent) {
+          releaseOrderEmailDispatch(row.order_number, 'received');
+        }
+      } else {
+        emailSent = true;
+      }
     }
 
     res.json({
@@ -364,14 +416,14 @@ paymentRouter.post(
         emailConfigured,
       },
     });
-  }
+  })
 );
 
 // Admin payment ledger & settlement totals.
 paymentRouter.get(
   '/transactions',
   requireFirebaseVerifiedUser,
-  async (req: AuthenticatedRequest, res: Response) => {
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const role = await fetchCallerFirestoreRole(req);
     if (role !== 'admin') {
       res.status(403).json({ error: 'admin_only' });
@@ -423,5 +475,5 @@ paymentRouter.get(
       },
       merchant: getMerchantSettlementAccount(),
     });
-  }
+  })
 );

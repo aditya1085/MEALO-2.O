@@ -1,10 +1,15 @@
 // Authenticated SQLite-backed pending-payment order store ensuring unpaid orders never enter the confirmed kitchen queue until paid via Direct UPI or confirmed by Canteen Staff.
 
 import { randomUUID } from 'node:crypto';
-import { Router, type Response } from 'express';
+import { Router } from 'express';
 import { db } from '../../db/database.ts';
+import { asyncHandler } from '../asyncHandler.ts';
 import { requireFirebaseVerifiedUser, type AuthenticatedRequest } from '../firebaseAuth.ts';
 import { buildTrackOrderUrl, isMailerConfigured, sendOrderNotificationEmail } from '../mailer.ts';
+import {
+  validateOrderItemsServerAvailability,
+  type ServerMenuItemType,
+} from '../menuAvailabilityStore.ts';
 import {
   fetchCallerFirestoreRole,
   getMerchantSettlementAccount,
@@ -14,6 +19,7 @@ import {
   type PendingOrderItem,
   type PendingOrderRow,
 } from '../paymentStore.ts';
+import { claimOrderEmailDispatch, releaseOrderEmailDispatch } from '../wasteStore.ts';
 
 const VALID_PAYMENT_METHODS = new Set<OrderPaymentMethod>([
   'upi',
@@ -22,7 +28,6 @@ const VALID_PAYMENT_METHODS = new Set<OrderPaymentMethod>([
   'cash_counter',
 ]);
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
-const ORDER_NUMBER_RE = /^[A-Z0-9-]{2,24}$/;
 const CAMPUS_ID_RE = /^(|[A-Z0-9_-]{4,32})$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PAYMENT_REF_RE = /^[A-Za-z0-9_\- ]{4,64}$/;
@@ -69,6 +74,8 @@ function mapRowToApiOrder(row: PendingOrderRow) {
     total_amount: row.total_amount,
     order_date: row.order_date,
     items_summary: row.items_summary,
+    estimated_prep_minutes: Number(row.estimated_prep_minutes ?? 0),
+    has_made_to_order: Number(row.has_made_to_order ?? 0) === 1,
     created_at: row.created_at,
     updated_at: row.updated_at,
     items,
@@ -87,6 +94,11 @@ async function dispatchEmailAlert(params: {
     return { ok: true, emailSent: false, emailConfigured };
   }
 
+  const claimed = claimOrderEmailDispatch(row.order_number, event, row.notify_email);
+  if (!claimed) {
+    return { ok: true, emailSent: true, emailConfigured };
+  }
+
   const merchant = getMerchantSettlementAccount();
   const emailRes = await sendOrderNotificationEmail({
     to: row.notify_email,
@@ -102,14 +114,22 @@ async function dispatchEmailAlert(params: {
     settledToLabel: `${merchant.account_holder_name} (${merchant.bank_name} •••• ${merchant.account_last4})`,
     totalAmount: row.total_amount,
     orderDate: row.order_date,
+    estimatedPrepMinutes: Number(row.estimated_prep_minutes ?? 0),
+    hasMadeToOrder: Number(row.has_made_to_order ?? 0) === 1,
     language,
     trackOrderUrl: buildTrackOrderUrl(row.order_number),
     items: items.map((line) => ({
       name: language === 'hi' ? line.name_hi : line.name_en,
       quantity: line.quantity,
       unitPrice: line.unit_price,
+      itemType: line.item_type,
+      prepTimeMinutes: line.prep_time_minutes,
     })),
   }).catch(() => ({ sent: false }));
+
+  if (!emailRes.sent) {
+    releaseOrderEmailDispatch(row.order_number, event);
+  }
 
   return {
     ok: true,
@@ -124,7 +144,7 @@ export const pendingOrdersRouter = Router();
 pendingOrdersRouter.post(
   '/',
   requireFirebaseVerifiedUser,
-  async (req: AuthenticatedRequest, res: Response) => {
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const caller = req.firebaseUser!;
     const body = req.body as Record<string, unknown> | undefined;
     if (!body || typeof body !== 'object') {
@@ -132,10 +152,15 @@ pendingOrdersRouter.post(
       return;
     }
 
+    const callerRole = await fetchCallerFirestoreRole(req);
+    if (callerRole === 'waste_collector') {
+      res.status(403).json({ error: 'forbidden_for_collector' });
+      return;
+    }
+
     const orderType = body.orderType === 'walk_in' ? 'walk_in' : 'online';
     if (orderType === 'walk_in') {
-      const role = await fetchCallerFirestoreRole(req);
-      if (role !== 'staff' && role !== 'admin') {
+      if (callerRole !== 'staff' && callerRole !== 'admin') {
         res.status(403).json({ error: 'staff_only' });
         return;
       }
@@ -197,6 +222,13 @@ pendingOrdersRouter.post(
         continue;
       }
 
+      const rawItemType: ServerMenuItemType =
+        itemObj.item_type === 'made_to_order' ? 'made_to_order' : 'ready_to_serve';
+      const rawPrepMins =
+        rawItemType === 'made_to_order'
+          ? Math.max(1, Math.min(180, Math.round(Number(itemObj.prep_time_minutes) || 10)))
+          : 0;
+
       totalAmount += unitPrice * quantity;
       items.push({
         id: `line_${idx}`,
@@ -207,6 +239,8 @@ pendingOrdersRouter.post(
         name_en: nameEn,
         name_hi: nameHi || nameEn,
         image_path: imagePath,
+        item_type: rawItemType,
+        prep_time_minutes: rawPrepMins,
       });
     }
 
@@ -215,13 +249,30 @@ pendingOrdersRouter.post(
       return;
     }
 
-    const rawOrderNumber =
-      typeof body.orderNumber === 'string' ? body.orderNumber.trim().toUpperCase() : '';
-    const orderNumber = ORDER_NUMBER_RE.test(rawOrderNumber) ? rawOrderNumber : generateOrderNumber();
+    // Server-side availability validation & authoritative prep-time calculation.
+    const serverCheck = validateOrderItemsServerAvailability(items);
+    if (!serverCheck.ok) {
+      res.status(409).json({
+        error: 'items_unavailable',
+        unavailableItems: serverCheck.unavailableItems,
+      });
+      return;
+    }
+
+    const enrichedItems: PendingOrderItem[] = items.map((line) => {
+      const meta = serverCheck.resolvedMeta.get(line.item_id);
+      return {
+        ...line,
+        item_type: meta?.item_type ?? line.item_type ?? 'ready_to_serve',
+        prep_time_minutes: meta?.prep_time_minutes ?? line.prep_time_minutes ?? 0,
+      };
+    });
+
+    const orderNumber = generateOrderNumber();
     const orderDate = getTodayIsoDate();
     const nowIso = new Date().toISOString();
     const roundedTotal = Math.round(totalAmount * 100) / 100;
-    const itemsSummary = items
+    const itemsSummary = enrichedItems
       .map((line) => `${line.name_en} x${line.quantity}`)
       .join('; ')
       .slice(0, 420);
@@ -242,7 +293,9 @@ pendingOrdersRouter.post(
       total_amount: roundedTotal,
       order_date: orderDate,
       items_summary: itemsSummary,
-      items_json: JSON.stringify(items),
+      items_json: JSON.stringify(enrichedItems),
+      estimated_prep_minutes: serverCheck.estimatedPrepMinutes,
+      has_made_to_order: serverCheck.hasMadeToOrder ? 1 : 0,
       created_at: nowIso,
       updated_at: nowIso,
     };
@@ -251,19 +304,19 @@ pendingOrdersRouter.post(
       `INSERT INTO pending_orders (
         id, order_number, user_id, customer_name, campus_id, notify_email,
         order_type, status, payment_method, payment_status, payment_ref,
-        confirmed_order_id, total_amount, order_date,
-        items_summary, items_json, created_at, updated_at
+        confirmed_order_id, total_amount, order_date, items_summary, items_json,
+        estimated_prep_minutes, has_made_to_order, created_at, updated_at
       ) VALUES (
         @id, @order_number, @user_id, @customer_name, @campus_id, @notify_email,
         @order_type, @status, @payment_method, @payment_status, @payment_ref,
-        @confirmed_order_id, @total_amount, @order_date,
-        @items_summary, @items_json, @created_at, @updated_at
+        @confirmed_order_id, @total_amount, @order_date, @items_summary, @items_json,
+        @estimated_prep_minutes, @has_made_to_order, @created_at, @updated_at
       )`
     ).run(row);
 
     const delivery = await dispatchEmailAlert({
       row,
-      items,
+      items: enrichedItems,
       event: 'payment_pending',
       language,
     });
@@ -273,14 +326,19 @@ pendingOrdersRouter.post(
       order: mapRowToApiOrder(row),
       delivery,
     });
-  }
+  })
 );
 
 // List authenticated student's active pending_payment orders (and paid orders not yet synced to Firestore).
 pendingOrdersRouter.get(
   '/mine',
   requireFirebaseVerifiedUser,
-  (req: AuthenticatedRequest, res: Response) => {
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const role = await fetchCallerFirestoreRole(req);
+    if (role === 'waste_collector') {
+      res.status(403).json({ error: 'forbidden_for_collector' });
+      return;
+    }
     const caller = req.firebaseUser!;
     const rows = db
       .prepare(
@@ -288,7 +346,7 @@ pendingOrdersRouter.get(
          WHERE user_id = ?
            AND (
              status = 'pending_payment'
-             OR (status = 'received' AND (payment_method = 'cash_counter' OR confirmed_order_id = ''))
+             OR (status = 'received' AND confirmed_order_id = '')
            )
          ORDER BY created_at DESC
          LIMIT 50`
@@ -298,14 +356,14 @@ pendingOrdersRouter.get(
     res.json({
       orders: rows.map(mapRowToApiOrder),
     });
-  }
+  })
 );
 
 // List all unpaid orders for Staff / Admin live queue.
 pendingOrdersRouter.get(
   '/staff',
   requireFirebaseVerifiedUser,
-  async (req: AuthenticatedRequest, res: Response) => {
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const role = await fetchCallerFirestoreRole(req);
     if (role !== 'staff' && role !== 'admin') {
       res.status(403).json({ error: 'staff_only' });
@@ -324,14 +382,39 @@ pendingOrdersRouter.get(
     res.json({
       orders: rows.map(mapRowToApiOrder),
     });
-  }
+  })
+);
+
+// List all pending/counter/cancelled server orders for Admin order history exports (CSV / Google Sheets).
+pendingOrdersRouter.get(
+  '/admin/all',
+  requireFirebaseVerifiedUser,
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const role = await fetchCallerFirestoreRole(req);
+    if (role !== 'admin') {
+      res.status(403).json({ error: 'admin_only' });
+      return;
+    }
+
+    const rows = db
+      .prepare(
+        `SELECT * FROM pending_orders
+         ORDER BY created_at DESC
+         LIMIT 500`
+      )
+      .all() as PendingOrderRow[];
+
+    res.json({
+      orders: rows.map(mapRowToApiOrder),
+    });
+  })
 );
 
 // Link a verified paid pending order to its committed Firestore order ID.
 pendingOrdersRouter.post(
   '/:id/link-confirmed',
   requireFirebaseVerifiedUser,
-  (req: AuthenticatedRequest, res: Response) => {
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const caller = req.firebaseUser!;
     const id = req.params.id;
     const body = (req.body as Record<string, unknown>) ?? {};
@@ -351,8 +434,11 @@ pendingOrdersRouter.post(
       return;
     }
     if (row.user_id !== caller.uid) {
-      res.status(403).json({ error: 'forbidden' });
-      return;
+      const role = await fetchCallerFirestoreRole(req);
+      if (role !== 'staff' && role !== 'admin') {
+        res.status(403).json({ error: 'forbidden' });
+        return;
+      }
     }
     if (row.payment_status !== 'paid') {
       res.status(409).json({ error: 'payment_not_verified' });
@@ -367,14 +453,14 @@ pendingOrdersRouter.post(
 
     linkTransactionConfirmedOrder(id, confirmedOrderId);
     res.json({ ok: true });
-  }
+  })
 );
 
 // Staff or Admin confirms payment received at the counter after committing confirmed order to Firestore.
 pendingOrdersRouter.post(
   '/:id/staff-confirm',
   requireFirebaseVerifiedUser,
-  async (req: AuthenticatedRequest, res: Response) => {
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const role = await fetchCallerFirestoreRole(req);
     if (role !== 'staff' && role !== 'admin') {
       res.status(403).json({ error: 'staff_only' });
@@ -415,45 +501,60 @@ pendingOrdersRouter.post(
     }
 
     const nowIso = new Date().toISOString();
-    db.prepare(
-      `UPDATE pending_orders
-       SET status = 'received',
-           payment_status = 'paid',
-           payment_method = ?,
-           payment_ref = ?,
-           confirmed_order_id = ?,
-           updated_at = ?
-       WHERE id = ?`
-    ).run(paymentMethod, paymentRef, confirmedOrderId, nowIso, id);
-
     const merchant = getMerchantSettlementAccount();
-    recordPaymentTransaction({
-      id: `tx_${randomUUID().replace(/-/g, '').slice(0, 20)}`,
-      pending_order_id: row.id,
-      confirmed_order_id: confirmedOrderId,
-      order_number: row.order_number,
-      user_id: row.user_id,
-      customer_name: row.customer_name,
-      campus_id: row.campus_id,
-      amount: row.total_amount,
-      currency: 'INR',
-      payment_channel: paymentMethod === 'upi' ? 'upi' : 'counter',
-      payment_method: paymentMethod,
-      instrument_detail:
-        paymentMethod === 'cash_counter'
-          ? 'Cash at Counter'
-          : paymentMethod === 'upi'
-            ? 'Direct UPI (Staff Verified)'
-            : `Counter (${paymentMethod.toUpperCase()})`,
-      payment_ref: paymentRef,
-      status: 'verified',
-      settled_to_name: merchant.account_holder_name,
-      settled_to_bank: merchant.bank_name,
-      settled_to_account_last4: merchant.account_last4,
-      settled_to_ifsc: merchant.ifsc_code,
-      settled_to_upi: merchant.upi_id,
-      created_at: nowIso,
+
+    const commitStaffConfirmTx = db.transaction((): boolean => {
+      const updateRes = db
+        .prepare(
+          `UPDATE pending_orders
+           SET status = 'received',
+               payment_status = 'paid',
+               payment_method = ?,
+               payment_ref = ?,
+               confirmed_order_id = ?,
+               updated_at = ?
+           WHERE id = ? AND status = 'pending_payment'`
+        )
+        .run(paymentMethod, paymentRef, confirmedOrderId, nowIso, id);
+
+      if (updateRes.changes !== 1) {
+        return false;
+      }
+
+      recordPaymentTransaction({
+        id: `tx_${randomUUID().replace(/-/g, '').slice(0, 20)}`,
+        pending_order_id: row.id,
+        confirmed_order_id: confirmedOrderId,
+        order_number: row.order_number,
+        user_id: row.user_id,
+        customer_name: row.customer_name,
+        campus_id: row.campus_id,
+        amount: row.total_amount,
+        currency: 'INR',
+        payment_channel: paymentMethod === 'upi' ? 'upi' : 'counter',
+        payment_method: paymentMethod,
+        instrument_detail:
+          paymentMethod === 'cash_counter'
+            ? 'Cash at Counter'
+            : paymentMethod === 'upi'
+              ? 'Direct UPI (Staff Verified)'
+              : `Counter (${paymentMethod.toUpperCase()})`,
+        payment_ref: paymentRef,
+        status: 'verified',
+        settled_to_name: merchant.account_holder_name,
+        settled_to_bank: merchant.bank_name,
+        settled_to_account_last4: merchant.account_last4,
+        settled_to_ifsc: merchant.ifsc_code,
+        settled_to_upi: merchant.upi_id,
+        created_at: nowIso,
+      });
+      return true;
     });
+
+    if (!commitStaffConfirmTx.immediate()) {
+      res.status(409).json({ error: 'already_processed' });
+      return;
+    }
 
     const updatedRow: PendingOrderRow = {
       ...row,
@@ -473,15 +574,19 @@ pendingOrdersRouter.post(
       language,
     });
 
-    res.json({ ok: true, order: mapped, delivery });
-  }
+    res.json({
+      ok: true,
+      order: mapped,
+      delivery,
+    });
+  })
 );
 
 // Cancel an unpaid order (allowed for order owner or Staff/Admin).
 pendingOrdersRouter.post(
   '/:id/cancel',
   requireFirebaseVerifiedUser,
-  async (req: AuthenticatedRequest, res: Response) => {
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const caller = req.firebaseUser!;
     const id = req.params.id;
     if (!SAFE_ID_RE.test(id)) {
@@ -514,12 +619,19 @@ pendingOrdersRouter.post(
     const language = body.language === 'hi' ? 'hi' : 'en';
     const nowIso = new Date().toISOString();
 
-    db.prepare(
-      `UPDATE pending_orders
-       SET status = 'cancelled',
-           updated_at = ?
-       WHERE id = ?`
-    ).run(nowIso, id);
+    const cancelRes = db
+      .prepare(
+        `UPDATE pending_orders
+         SET status = 'cancelled',
+             updated_at = ?
+         WHERE id = ? AND status = 'pending_payment'`
+      )
+      .run(nowIso, id);
+
+    if (cancelRes.changes !== 1) {
+      res.status(409).json({ error: 'cannot_cancel' });
+      return;
+    }
 
     const updatedRow: PendingOrderRow = {
       ...row,
@@ -536,5 +648,5 @@ pendingOrdersRouter.post(
     });
 
     res.json({ ok: true, order: mapped, delivery });
-  }
+  })
 );

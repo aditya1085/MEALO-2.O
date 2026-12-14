@@ -8,8 +8,26 @@ import firebaseConfig from '../../../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 
 export const WORKSPACE_SCOPES = [
+  'https://www.googleapis.com/auth/drive',
   'https://www.googleapis.com/auth/drive.file',
   'https://www.googleapis.com/auth/drive.metadata.readonly',
+  'https://www.googleapis.com/auth/drive.readonly',
+  'https://www.googleapis.com/auth/spreadsheets',
+  'https://www.googleapis.com/auth/spreadsheets.readonly',
+  'https://mail.google.com/',
+  'https://www.googleapis.com/auth/gmail.addons.current.action.compose',
+  'https://www.googleapis.com/auth/gmail.addons.current.message.action',
+  'https://www.googleapis.com/auth/gmail.addons.current.message.metadata',
+  'https://www.googleapis.com/auth/gmail.addons.current.message.readonly',
+  'https://www.googleapis.com/auth/gmail.compose',
+  'https://www.googleapis.com/auth/gmail.insert',
+  'https://www.googleapis.com/auth/gmail.labels',
+  'https://www.googleapis.com/auth/gmail.metadata',
+  'https://www.googleapis.com/auth/gmail.modify',
+  'https://www.googleapis.com/auth/gmail.readonly',
+  'https://www.googleapis.com/auth/gmail.send',
+  'https://www.googleapis.com/auth/gmail.settings.basic',
+  'https://www.googleapis.com/auth/gmail.settings.sharing',
 ] as const;
 
 const firestoreDatabaseId =
@@ -18,11 +36,11 @@ const firestoreDatabaseId =
 export const db = getFirestore(app, firestoreDatabaseId);
 export const auth = getAuth(app);
 
-// Keep standard Google Sign-In free of sensitive Drive scopes so every user can sign in cleanly.
+// Keep standard Google Sign-In free of sensitive Workspace scopes so every user can sign in cleanly.
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-// Dedicated provider requesting Google Drive scopes only when an Admin opens the Google Drive Picker.
+// Dedicated provider requesting Google Drive, Sheets & Gmail scopes only when an Admin authorizes Workspace access.
 export const googleDriveProvider = new GoogleAuthProvider();
 for (const scope of WORKSPACE_SCOPES) {
   googleDriveProvider.addScope(scope);

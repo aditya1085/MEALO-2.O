@@ -120,6 +120,7 @@ export function AdminUsersTab({
                         >
                           <option value="student">{t('roleStudent')}</option>
                           <option value="staff">{t('roleStaff')}</option>
+                          <option value="waste_collector">{t('roleWasteCollector')}</option>
                           <option value="admin">{t('roleAdmin')}</option>
                         </select>
                       </td>

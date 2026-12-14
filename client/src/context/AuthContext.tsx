@@ -26,12 +26,50 @@ import type { Language } from '../i18n';
 import type { AuthUser } from '../lib/api';
 import { auth, googleDriveProvider, googleProvider } from '../lib/firebase';
 import { ensureUserProfile, updateOwnProfile } from '../lib/firestoreApi';
+import { registerCollectorSelfProfile } from '../lib/wasteClient';
 import { useLanguage } from './LanguageContext';
 
 interface SignupDefaults {
+  email?: string;
   name: string;
   campusId: string;
   preferredLanguage: Language;
+  role?: 'student' | 'waste_collector';
+  phone?: string;
+  zone?: string;
+}
+
+const PENDING_SIGNUP_STORAGE_KEY = 'mealo_pending_signup_v1';
+
+function readPendingSignupForEmail(email: string): SignupDefaults | undefined {
+  if (!email) return undefined;
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_SIGNUP_STORAGE_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as SignupDefaults;
+    if (parsed.email && parsed.email.toLowerCase() === email.toLowerCase()) {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage read errors in restricted iframes.
+  }
+  return undefined;
+}
+
+function savePendingSignup(defaults: SignupDefaults): void {
+  try {
+    window.sessionStorage.setItem(PENDING_SIGNUP_STORAGE_KEY, JSON.stringify(defaults));
+  } catch {
+    // Ignore storage write errors in restricted iframes.
+  }
+}
+
+function clearPendingSignup(): void {
+  try {
+    window.sessionStorage.removeItem(PENDING_SIGNUP_STORAGE_KEY);
+  } catch {
+    // Ignore storage clear errors.
+  }
 }
 
 // Keep Google Workspace OAuth access token strictly in memory (never localStorage/sessionStorage).
@@ -41,14 +79,21 @@ interface AuthContextValue {
   user: AuthUser | null;
   authReady: boolean;
   pendingVerificationEmail: string | null;
-  loginWithGoogle: () => Promise<void>;
+  loginWithGoogle: (options?: {
+    role?: 'student' | 'waste_collector';
+    phone?: string;
+    zone?: string;
+  }) => Promise<void>;
   loginWithEmail: (email: string, password: string) => Promise<void>;
   signupWithEmail: (params: {
     name: string;
-    campusId: string;
+    campusId?: string;
     email: string;
     password: string;
     preferredLanguage: Language;
+    role?: 'student' | 'waste_collector';
+    phone?: string;
+    zone?: string;
   }) => Promise<void>;
   resendVerification: () => Promise<void>;
   refreshVerification: () => Promise<boolean>;
@@ -56,7 +101,9 @@ interface AuthContextValue {
   updateCampusId: (campusId: string) => Promise<void>;
   updateContactDetails: (updates: { campusId?: string }) => Promise<void>;
   getIdToken: () => Promise<string | null>;
+  hasWorkspaceToken: boolean;
   authorizeGooglePicker: (forceRefresh?: boolean) => Promise<string>;
+  authorizeGoogleWorkspace: (forceRefresh?: boolean) => Promise<string>;
   clearGoogleAccessToken: () => void;
   logout: () => Promise<void>;
   changeLanguage: (lang: Language) => Promise<void>;
@@ -67,6 +114,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [hasWorkspaceToken, setHasWorkspaceToken] = useState(false);
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
   const { language, setLanguage, hasExplicitChoice } = useLanguage();
 
@@ -81,10 +129,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const syncVerifiedUser = useCallback(
     async (firebaseUser: User) => {
-      const profile = await ensureUserProfile(firebaseUser, pendingDefaultsRef.current);
+      const normalizedEmail = (firebaseUser.email || '').trim().toLowerCase();
+      const storedDefaults = readPendingSignupForEmail(normalizedEmail);
+      const effectiveDefaults = pendingDefaultsRef.current ?? storedDefaults;
+
+      const profile = await ensureUserProfile(firebaseUser, effectiveDefaults);
       pendingDefaultsRef.current = undefined;
+      clearPendingSignup();
       setPendingVerificationEmail(null);
       setUser(profile);
+
+      if (profile.role === 'waste_collector') {
+        firebaseUser
+          .getIdToken()
+          .then((token) =>
+            registerCollectorSelfProfile(token, {
+              name: profile.name,
+              phone: effectiveDefaults?.phone || '',
+              zone: effectiveDefaults?.zone || '',
+              mode: 'sync',
+            })
+          )
+          .catch(() => {
+            // CollectorHome also performs fallback registration if needed.
+          });
+      }
 
       if (hasExplicitChoiceRef.current && languageRef.current !== profile.preferred_language) {
         updateOwnProfile(profile.uid, { preferred_language: languageRef.current })
@@ -105,6 +174,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       if (!firebaseUser) {
         cachedGoogleAccessToken = null;
+        setHasWorkspaceToken(false);
         setUser(null);
         setPendingVerificationEmail(null);
         setAuthReady(true);
@@ -113,6 +183,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       if (!firebaseUser.emailVerified) {
         cachedGoogleAccessToken = null;
+        setHasWorkspaceToken(false);
         setUser(null);
         setPendingVerificationEmail(firebaseUser.email ?? '');
         setAuthReady(true);
@@ -132,15 +203,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return unsubscribe;
   }, [syncVerifiedUser]);
 
-  const loginWithGoogle = useCallback(async () => {
-    const result = await signInWithPopup(auth, googleProvider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (credential?.accessToken) {
-      cachedGoogleAccessToken = credential.accessToken;
-    }
-  }, []);
+  const loginWithGoogle = useCallback(
+    async (options?: {
+      role?: 'student' | 'waste_collector';
+      phone?: string;
+      zone?: string;
+    }) => {
+      if (options?.role === 'waste_collector') {
+        pendingDefaultsRef.current = {
+          name: '',
+          campusId: '',
+          preferredLanguage: languageRef.current,
+          role: 'waste_collector',
+          phone: (options.phone || '').trim().slice(0, 24),
+          zone: (options.zone || '').trim().slice(0, 80),
+        };
+      } else {
+        pendingDefaultsRef.current = undefined;
+      }
 
-  const authorizeGooglePicker = useCallback(async (forceRefresh = false): Promise<string> => {
+      try {
+        await signInWithPopup(auth, googleProvider);
+      } catch (err) {
+        pendingDefaultsRef.current = undefined;
+        throw err;
+      }
+    },
+    []
+  );
+
+  const authorizeGoogleWorkspace = useCallback(async (forceRefresh = false): Promise<string> => {
     if (!forceRefresh && cachedGoogleAccessToken) {
       return cachedGoogleAccessToken;
     }
@@ -159,11 +251,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       throw new Error('missing_google_access_token');
     }
     cachedGoogleAccessToken = credential.accessToken;
+    setHasWorkspaceToken(true);
     return credential.accessToken;
   }, []);
 
   const clearGoogleAccessToken = useCallback(() => {
     cachedGoogleAccessToken = null;
+    setHasWorkspaceToken(false);
   }, []);
 
   const loginWithEmail = useCallback(async (email: string, password: string) => {
@@ -177,25 +271,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signupWithEmail = useCallback(
     async (params: {
       name: string;
-      campusId: string;
+      campusId?: string;
       email: string;
       password: string;
       preferredLanguage: Language;
+      role?: 'student' | 'waste_collector';
+      phone?: string;
+      zone?: string;
     }) => {
       const trimmedName = params.name.trim();
-      const normalizedCampus = params.campusId.trim().toUpperCase();
+      const normalizedCampus = (params.campusId || '').trim().toUpperCase();
       const normalizedEmail = params.email.trim().toLowerCase();
-
-      pendingDefaultsRef.current = {
+      const defaults: SignupDefaults = {
+        email: normalizedEmail,
         name: trimmedName,
         campusId: normalizedCampus,
         preferredLanguage: params.preferredLanguage,
+        role: params.role === 'waste_collector' ? 'waste_collector' : 'student',
+        phone: (params.phone || '').trim().slice(0, 24),
+        zone: (params.zone || '').trim().slice(0, 80),
       };
 
-      const cred = await createUserWithEmailAndPassword(auth, normalizedEmail, params.password);
-      await updateProfile(cred.user, { displayName: trimmedName });
-      await sendEmailVerification(cred.user);
-      setPendingVerificationEmail(normalizedEmail);
+      pendingDefaultsRef.current = defaults;
+      savePendingSignup(defaults);
+
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, normalizedEmail, params.password);
+        await updateProfile(cred.user, { displayName: trimmedName });
+        await sendEmailVerification(cred.user);
+        setPendingVerificationEmail(normalizedEmail);
+      } catch (err) {
+        pendingDefaultsRef.current = undefined;
+        clearPendingSignup();
+        throw err;
+      }
     },
     []
   );
@@ -260,7 +369,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     cachedGoogleAccessToken = null;
+    setHasWorkspaceToken(false);
     pendingDefaultsRef.current = undefined;
+    clearPendingSignup();
     setPendingVerificationEmail(null);
     setUser(null);
     await signOut(auth);
@@ -296,7 +407,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         updateCampusId,
         updateContactDetails,
         getIdToken,
-        authorizeGooglePicker,
+        hasWorkspaceToken,
+        authorizeGooglePicker: authorizeGoogleWorkspace,
+        authorizeGoogleWorkspace,
         clearGoogleAccessToken,
         logout,
         changeLanguage,

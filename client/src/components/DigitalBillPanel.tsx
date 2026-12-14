@@ -1,10 +1,11 @@
-// Reusable digital Bill & Pickup Token panel showing payment verification status, transparent Canteen settlement account, Email receipt notice, and Copy Bill action.
+// Reusable digital bill & token panel showing payment verification status, canteen bank settlement details, copy-bill action, and email delivery badge.
 
 import {
   AlertTriangle,
   Building2,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   Mail,
   Receipt,
@@ -13,6 +14,7 @@ import {
 import { useState } from 'react';
 import { useLanguage } from '../context/LanguageContext';
 import { formatOrderBillText, getPaymentMethodText } from '../lib/firestoreApi';
+import { computeOrderPrepSummary, formatOrderEstimatedPrep } from '../lib/menuDefaults';
 import type {
   MerchantSettlementAccount,
   OrderNotificationDelivery,
@@ -42,8 +44,15 @@ export function DigitalBillPanel({
 
   const hasEmail = Boolean(order.notify_email);
   const isPendingPayment = order.status === 'pending_payment' || order.payment_status === 'pending';
+
   const methodLabel = getPaymentMethodText(order.payment_method, language);
   const settledToLabel = formatSettlementSummary(merchant);
+  const fallbackPrep = computeOrderPrepSummary(order.items);
+  const hasMadeToOrder = order.has_made_to_order ?? fallbackPrep.hasMadeToOrder;
+  const estimatedPrepMinutes =
+    typeof order.estimated_prep_minutes === 'number'
+      ? order.estimated_prep_minutes
+      : fallbackPrep.estimatedPrepMinutes;
 
   async function handleCopyBill() {
     try {
@@ -94,8 +103,25 @@ export function DigitalBillPanel({
         </div>
         <span className="font-medium tabular-nums">
           {methodLabel}
-          {order.payment_ref ? ` · ${order.payment_ref}` : ''}
+          {order.payment_ref ? ` · Ref: ${order.payment_ref}` : ''}
         </span>
+      </div>
+
+      {/* Estimated Preparation Time row */}
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+          hasMadeToOrder
+            ? 'bg-[#FFF9ED] border-[#E5A11E]/40 text-[#8C5308]'
+            : 'bg-[#EEF6F2] border-[#1B6B4A]/25 text-[#14583B]'
+        }`}
+      >
+        <span className="inline-flex items-center gap-1.5 font-semibold">
+          <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>{t('estimatedOrderPrepLabel')}</span>
+        </span>
+        <strong className="tabular-nums">
+          {formatOrderEstimatedPrep(estimatedPrepMinutes, hasMadeToOrder, language)}
+        </strong>
       </div>
 
       {/* Transparent receiving canteen bank account block */}

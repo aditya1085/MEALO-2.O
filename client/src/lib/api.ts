@@ -2,7 +2,7 @@
 
 import type { Language } from '../i18n';
 
-export type UserRole = 'student' | 'staff' | 'admin';
+export type UserRole = 'student' | 'staff' | 'admin' | 'waste_collector';
 
 export interface AuthUser {
   id: string;

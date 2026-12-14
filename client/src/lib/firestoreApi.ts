@@ -10,7 +10,6 @@ import {
   getDocs,
   limit,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -24,10 +23,16 @@ import {
 import type { Language } from '../i18n';
 import type { AuthUser, UserRole } from './api';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import {
+  computeOrderPrepSummary,
+  formatOrderEstimatedPrep,
+  inferMenuItemMeta,
+} from './menuDefaults';
 import { INITIAL_MENU_ITEMS } from './seedData';
 import type {
   AdminReportData,
   MenuItem,
+  MenuItemType,
   OrderItemDetail,
   OrderNotificationDelivery,
   OrderRecord,
@@ -159,7 +164,10 @@ function mapUserDoc(docId: string, data: DocumentData): AuthUser {
     name: typeof data.name === 'string' ? data.name : 'Campus User',
     campus_id: typeof data.campus_id === 'string' && data.campus_id.length > 0 ? data.campus_id : null,
     email: typeof data.email === 'string' ? data.email : '',
-    role: data.role === 'admin' || data.role === 'staff' ? data.role : 'student',
+    role:
+      data.role === 'admin' || data.role === 'staff' || data.role === 'waste_collector'
+        ? data.role
+        : 'student',
     preferred_language: data.preferred_language === 'hi' ? 'hi' : 'en',
     email_verified: Boolean(data.email_verified),
   };
@@ -167,15 +175,39 @@ function mapUserDoc(docId: string, data: DocumentData): AuthUser {
 
 function mapMenuDoc(docId: string, data: DocumentData): MenuItem {
   const imagePath = typeof data.image_path === 'string' && data.image_path.length > 0 ? data.image_path : null;
+  const nameEn = String(data.name_en ?? '');
+  const inferred = inferMenuItemMeta(nameEn);
+  const outOfStock = data.out_of_stock === true || data.is_available === false;
+  const itemType: MenuItemType =
+    data.item_type === 'made_to_order' || data.item_type === 'ready_to_serve'
+      ? data.item_type
+      : inferred.item_type;
+  const prepTimeMinutes =
+    itemType === 'ready_to_serve'
+      ? 0
+      : typeof data.prep_time_minutes === 'number' &&
+          Number.isFinite(data.prep_time_minutes) &&
+          data.prep_time_minutes > 0
+        ? Math.min(180, Math.round(data.prep_time_minutes))
+        : inferred.prep_time_minutes || 10;
+  const description =
+    typeof data.description === 'string' && data.description.trim().length > 0
+      ? data.description.trim()
+      : inferred.description;
+
   return {
     id: docId,
-    name_en: String(data.name_en ?? ''),
+    name_en: nameEn,
     name_hi: String(data.name_hi ?? ''),
     category_en: String(data.category_en ?? ''),
     category_hi: String(data.category_hi ?? ''),
     price: Number(data.price ?? 0),
     image_path: imagePath,
-    is_available: data.is_available === true ? 1 : 0,
+    is_available: outOfStock ? 0 : 1,
+    out_of_stock: outOfStock,
+    item_type: itemType,
+    prep_time_minutes: prepTimeMinutes,
+    description,
     is_active: data.is_active === true ? 1 : 0,
     sort_order: typeof data.sort_order === 'number' ? data.sort_order : 999,
   };
@@ -201,6 +233,16 @@ function mapOrderDoc(docId: string, data: DocumentData, items: OrderItemDetail[]
       ? data.payment_ref
       : parsedMeta.paymentRef;
 
+  const computedPrep = computeOrderPrepSummary(items);
+  const estimatedPrepMinutes =
+    typeof data.estimated_prep_minutes === 'number' && Number.isFinite(data.estimated_prep_minutes)
+      ? Math.max(0, Math.round(data.estimated_prep_minutes))
+      : computedPrep.estimatedPrepMinutes;
+  const hasMadeToOrder =
+    typeof data.has_made_to_order === 'boolean'
+      ? data.has_made_to_order
+      : estimatedPrepMinutes > 0 || computedPrep.hasMadeToOrder;
+
   return {
     id: docId,
     order_number: typeof data.order_number === 'string' ? data.order_number : docId.slice(0, 6).toUpperCase(),
@@ -217,6 +259,8 @@ function mapOrderDoc(docId: string, data: DocumentData, items: OrderItemDetail[]
     total_amount: Number(data.total_amount ?? 0),
     order_date: typeof data.order_date === 'string' ? data.order_date : undefined,
     items_summary: parsedMeta.cleanSummary || undefined,
+    estimated_prep_minutes: estimatedPrepMinutes,
+    has_made_to_order: hasMadeToOrder,
     created_at: timestampToIso(data.createdAt),
     updated_at: timestampToIso(data.updatedAt),
     items,
@@ -224,15 +268,30 @@ function mapOrderDoc(docId: string, data: DocumentData, items: OrderItemDetail[]
 }
 
 function mapOrderItemDoc(docId: string, data: DocumentData): OrderItemDetail {
+  const nameEn = String(data.name_en ?? '');
+  const inferred = inferMenuItemMeta(nameEn);
+  const itemType: MenuItemType =
+    data.item_type === 'made_to_order' || data.item_type === 'ready_to_serve'
+      ? data.item_type
+      : inferred.item_type;
+  const prepTimeMinutes =
+    itemType === 'ready_to_serve'
+      ? 0
+      : typeof data.prep_time_minutes === 'number' && Number.isFinite(data.prep_time_minutes)
+        ? Math.max(1, Math.min(180, Math.round(data.prep_time_minutes)))
+        : inferred.prep_time_minutes || 10;
+
   return {
     id: docId,
     order_id: String(data.order_id ?? ''),
     item_id: String(data.item_id ?? ''),
     quantity: Number(data.quantity ?? 1),
     unit_price: Number(data.unit_price ?? 0),
-    name_en: String(data.name_en ?? ''),
+    name_en: nameEn,
     name_hi: String(data.name_hi ?? ''),
     image_path: typeof data.image_path === 'string' && data.image_path.length > 0 ? data.image_path : null,
+    item_type: itemType,
+    prep_time_minutes: prepTimeMinutes,
   };
 }
 
@@ -258,6 +317,7 @@ export async function ensureUserProfile(
     name?: string;
     campusId?: string;
     preferredLanguage?: Language;
+    role?: 'student' | 'waste_collector';
   }
 ): Promise<AuthUser> {
   const userPath = `users/${firebaseUser.uid}`;
@@ -294,6 +354,11 @@ export async function ensureUserProfile(
   const normalizedCampus = (defaults?.campusId || '').trim().toUpperCase();
   const safeCampusId = CAMPUS_ID_RE.test(normalizedCampus) ? normalizedCampus : '';
   const preferredLanguage: Language = defaults?.preferredLanguage === 'hi' ? 'hi' : 'en';
+  const initialRole: UserRole = isBootstrap
+    ? 'admin'
+    : defaults?.role === 'waste_collector'
+      ? 'waste_collector'
+      : 'student';
 
   const payload = {
     uid: firebaseUser.uid,
@@ -301,7 +366,7 @@ export async function ensureUserProfile(
     campus_id: safeCampusId,
     whatsapp_number: '',
     email,
-    role: (isBootstrap ? 'admin' : 'student') as UserRole,
+    role: initialRole,
     preferred_language: preferredLanguage,
     email_verified: true,
     createdAt: serverTimestamp(),
@@ -385,6 +450,15 @@ export async function updateUserRole(targetUid: string, role: UserRole): Promise
 
 // --- Menu Item Operations ---
 
+function sortMenuItems(items: MenuItem[]): MenuItem[] {
+  return items.sort((a, b) => {
+    if (b.is_active !== a.is_active) return b.is_active - a.is_active;
+    const orderDiff = (a.sort_order ?? 999) - (b.sort_order ?? 999);
+    if (orderDiff !== 0) return orderDiff;
+    return a.category_en.localeCompare(b.category_en) || a.name_en.localeCompare(b.name_en);
+  });
+}
+
 export async function listMenuItems(includeInactive: boolean): Promise<MenuItem[]> {
   const path = 'menu_items';
   try {
@@ -393,16 +467,98 @@ export async function listMenuItems(includeInactive: boolean): Promise<MenuItem[
       : query(collection(db, 'menu_items'), where('is_active', '==', true), limit(150));
 
     const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => mapMenuDoc(d.id, d.data()))
-      .sort((a, b) => {
-        if (b.is_active !== a.is_active) return b.is_active - a.is_active;
-        const orderDiff = (a.sort_order ?? 999) - (b.sort_order ?? 999);
-        if (orderDiff !== 0) return orderDiff;
-        return a.category_en.localeCompare(b.category_en) || a.name_en.localeCompare(b.name_en);
-      });
+    return sortMenuItems(snap.docs.map((d) => mapMenuDoc(d.id, d.data())));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function subscribeMenuItems(
+  includeInactive: boolean,
+  onData: (items: MenuItem[]) => void,
+  onError: (err: unknown) => void
+): Unsubscribe {
+  const path = 'menu_items';
+  const q = includeInactive
+    ? query(collection(db, 'menu_items'), limit(150))
+    : query(collection(db, 'menu_items'), where('is_active', '==', true), limit(150));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const mapped = sortMenuItems(snapshot.docs.map((d) => mapMenuDoc(d.id, d.data())));
+      onData(mapped);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export async function syncMenuAvailabilityToServer(
+  idToken: string | null,
+  items: MenuItem[]
+): Promise<void> {
+  if (!idToken || items.length === 0) return;
+  try {
+    await fetch('/api/admin/menu/sync-availability', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        items: items.map((item) => ({
+          itemId: item.id,
+          nameEn: item.name_en,
+          nameHi: item.name_hi,
+          itemType: item.item_type,
+          prepTimeMinutes: item.prep_time_minutes,
+          outOfStock: item.out_of_stock || item.is_available === 0,
+          isActive: item.is_active === 1,
+        })),
+      }),
+    });
+  } catch {
+    // Non-fatal background mirror sync; Firestore remains authoritative.
+  }
+}
+
+export async function syncSingleMenuAvailabilityToServer(
+  idToken: string | null,
+  params: {
+    itemId: string;
+    outOfStock: boolean;
+    isActive?: boolean;
+    nameEn?: string;
+    nameHi?: string;
+    itemType?: MenuItemType;
+    prepTimeMinutes?: number;
+  }
+): Promise<void> {
+  if (!idToken) return;
+  try {
+    await fetch(`/api/admin/menu/${encodeURIComponent(params.itemId)}/availability`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        outOfStock: params.outOfStock,
+        isActive: params.isActive,
+        nameEn: params.nameEn,
+        nameHi: params.nameHi,
+        itemType: params.itemType,
+        prepTimeMinutes: params.prepTimeMinutes,
+      }),
+    });
+  } catch {
+    // Non-fatal mirror sync.
   }
 }
 
@@ -435,6 +591,10 @@ export async function seedInitialMenu(adminUid: string): Promise<void> {
         price: item.price,
         image_path: sanitizeImagePath(item.image_path),
         is_available: item.is_available,
+        out_of_stock: !item.is_available,
+        item_type: item.item_type,
+        prep_time_minutes: item.item_type === 'ready_to_serve' ? 0 : item.prep_time_minutes,
+        description: clampString(item.description, 0, 300, ''),
         is_active: item.is_active,
         sort_order: item.sort_order,
         createdAt: serverTimestamp(),
@@ -462,17 +622,36 @@ export async function createMenuItem(payload: {
   price: number;
   image_path?: string | null;
   is_available: boolean;
-}): Promise<void> {
+  item_type?: MenuItemType;
+  prep_time_minutes?: number;
+  description?: string;
+}): Promise<string> {
   const path = 'menu_items';
   const safePrice = Math.max(0, Math.min(10000, Math.round(Number(payload.price) * 100) / 100));
+  const safeNameEn = clampString(payload.name_en, 1, 100, 'Item');
+  const inferred = inferMenuItemMeta(safeNameEn);
+  const itemType: MenuItemType =
+    payload.item_type === 'made_to_order' || payload.item_type === 'ready_to_serve'
+      ? payload.item_type
+      : inferred.item_type;
+  const prepTimeMinutes =
+    itemType === 'ready_to_serve'
+      ? 0
+      : Math.max(1, Math.min(180, Math.round(Number(payload.prep_time_minutes) || inferred.prep_time_minutes || 10)));
+  const isAvailable = Boolean(payload.is_available);
+
   const data = {
-    name_en: clampString(payload.name_en, 1, 100, 'Item'),
+    name_en: safeNameEn,
     name_hi: clampString(payload.name_hi, 1, 100, 'आइटम'),
     category_en: clampString(payload.category_en, 1, 60, 'Snacks'),
     category_hi: clampString(payload.category_hi, 1, 60, 'स्नैक्स'),
     price: safePrice,
     image_path: sanitizeImagePath(payload.image_path),
-    is_available: Boolean(payload.is_available),
+    is_available: isAvailable,
+    out_of_stock: !isAvailable,
+    item_type: itemType,
+    prep_time_minutes: prepTimeMinutes,
+    description: clampString(payload.description ?? '', 0, 300, ''),
     is_active: true,
     sort_order: 100,
     createdAt: serverTimestamp(),
@@ -480,7 +659,8 @@ export async function createMenuItem(payload: {
   };
 
   try {
-    await addDoc(collection(db, 'menu_items'), data);
+    const created = await addDoc(collection(db, 'menu_items'), data);
+    return created.id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -496,6 +676,10 @@ export async function updateMenuItem(
     price?: number;
     image_path?: string | null;
     is_available?: boolean;
+    out_of_stock?: boolean;
+    item_type?: MenuItemType;
+    prep_time_minutes?: number;
+    description?: string;
     is_active?: boolean;
   }
 ): Promise<void> {
@@ -522,8 +706,25 @@ export async function updateMenuItem(
   if (payload.image_path !== undefined) {
     patch.image_path = sanitizeImagePath(payload.image_path);
   }
-  if (typeof payload.is_available === 'boolean') {
+  if (typeof payload.out_of_stock === 'boolean') {
+    patch.out_of_stock = payload.out_of_stock;
+    patch.is_available = !payload.out_of_stock;
+  } else if (typeof payload.is_available === 'boolean') {
     patch.is_available = payload.is_available;
+    patch.out_of_stock = !payload.is_available;
+  }
+  if (payload.item_type === 'ready_to_serve' || payload.item_type === 'made_to_order') {
+    patch.item_type = payload.item_type;
+    if (payload.item_type === 'ready_to_serve') {
+      patch.prep_time_minutes = 0;
+    } else if (payload.prep_time_minutes !== undefined && Number.isFinite(payload.prep_time_minutes)) {
+      patch.prep_time_minutes = Math.max(1, Math.min(180, Math.round(payload.prep_time_minutes)));
+    }
+  } else if (payload.prep_time_minutes !== undefined && Number.isFinite(payload.prep_time_minutes)) {
+    patch.prep_time_minutes = Math.max(0, Math.min(180, Math.round(payload.prep_time_minutes)));
+  }
+  if (typeof payload.description === 'string') {
+    patch.description = clampString(payload.description, 0, 300, '');
   }
   if (typeof payload.is_active === 'boolean') {
     patch.is_active = payload.is_active;
@@ -541,6 +742,7 @@ export async function toggleMenuAvailability(itemId: string, isAvailable: boolea
   try {
     await updateDoc(doc(db, 'menu_items', itemId), {
       is_available: isAvailable,
+      out_of_stock: !isAvailable,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -622,7 +824,7 @@ export function subscribeStaffOrders(
 ): Unsubscribe {
   const path = 'orders';
   const itemsCache = new Map<string, OrderItemDetail[]>();
-  const q = query(collection(db, 'orders'), orderBy('createdAt', 'asc'), limit(100));
+  const q = query(collection(db, 'orders'), limit(500));
 
   return onSnapshot(
     q,
@@ -631,9 +833,9 @@ export function subscribeStaffOrders(
         try {
           const orderIds = snapshot.docs.map((d) => d.id);
           await fetchOrderItemsMap(orderIds, itemsCache);
-          const mapped = snapshot.docs.map((d) =>
-            mapOrderDoc(d.id, d.data(), itemsCache.get(d.id) ?? [])
-          );
+          const mapped = snapshot.docs
+            .map((d) => mapOrderDoc(d.id, d.data(), itemsCache.get(d.id) ?? []))
+            .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
           onData(mapped);
         } catch (err) {
           onError(err);
@@ -656,6 +858,8 @@ async function verifyCartAgainstLiveMenu(items: Array<{ itemId: string; quantity
       verifiedLines: Array<{ item: MenuItem; quantity: number }>;
       totalAmount: number;
       itemCount: number;
+      estimatedPrepMinutes: number;
+      hasMadeToOrder: boolean;
     }
   | { ok: false; unavailableItems: Array<{ id: string; name_en: string; name_hi: string }> }
 > {
@@ -693,7 +897,7 @@ async function verifyCartAgainstLiveMenu(items: Array<{ itemId: string; quantity
       return;
     }
     const menuItem = mapMenuDoc(snap.id, snap.data());
-    if (menuItem.is_active !== 1 || menuItem.is_available !== 1) {
+    if (menuItem.is_active !== 1 || menuItem.is_available !== 1 || menuItem.out_of_stock) {
       unavailableItems.push({
         id: menuItem.id,
         name_en: menuItem.name_en,
@@ -710,7 +914,23 @@ async function verifyCartAgainstLiveMenu(items: Array<{ itemId: string; quantity
     return { ok: false, unavailableItems };
   }
 
-  return { ok: true, verifiedLines, totalAmount, itemCount };
+  const prepSummary = computeOrderPrepSummary(
+    verifiedLines.map(({ item, quantity }) => ({
+      item_type: item.item_type,
+      prep_time_minutes: item.prep_time_minutes,
+      name_en: item.name_en,
+      quantity,
+    }))
+  );
+
+  return {
+    ok: true,
+    verifiedLines,
+    totalAmount,
+    itemCount,
+    estimatedPrepMinutes: prepSummary.estimatedPrepMinutes,
+    hasMadeToOrder: prepSummary.hasMadeToOrder,
+  };
 }
 
 // Create an unpaid (pending_payment) order on the authenticated server store.
@@ -759,12 +979,20 @@ export async function placeOrderPendingPayment(params: {
         image_path: sanitizeImagePath(item.image_path) || null,
         quantity,
         unit_price: item.price,
+        item_type: item.item_type,
+        prep_time_minutes: item.prep_time_minutes,
       })),
     }),
   });
 
   if (!response.ok) {
-    const errBody = (await response.json().catch(() => ({}))) as { error?: string };
+    const errBody = (await response.json().catch(() => ({}))) as {
+      error?: string;
+      unavailableItems?: Array<{ id: string; name_en: string; name_hi: string }>;
+    };
+    if (response.status === 409 && errBody.error === 'items_unavailable' && Array.isArray(errBody.unavailableItems)) {
+      return { ok: false, unavailableItems: errBody.unavailableItems };
+    }
     throw new Error(errBody.error || 'pending_order_create_failed');
   }
 
@@ -804,7 +1032,7 @@ export async function fetchStaffPendingOrders(idToken: string | null): Promise<O
   }
 }
 
-// Commit a paid & confirmed order atomically to Firestore using the exact deployed-rule-compatible schema.
+// Commit a confirmed (paid) order atomically to Firestore.
 export async function placeOrderAtomic(params: {
   userId: string;
   orderNumber?: string;
@@ -825,9 +1053,9 @@ export async function placeOrderAtomic(params: {
     return verification;
   }
 
-  const { verifiedLines, totalAmount, itemCount } = verification;
+  const { verifiedLines, totalAmount, itemCount, estimatedPrepMinutes, hasMadeToOrder } = verification;
   const orderDate = getTodayIsoDate();
-  const orderNumber = params.orderNumber?.trim().toUpperCase() || generateOrderNumber();
+  const orderNumber = params.orderNumber?.trim() || generateOrderNumber();
   const ownerId = params.orderType === 'walk_in' ? 'walk_in' : params.userId;
   const safeCustomerName = clampString(
     params.customerName || (params.orderType === 'walk_in' ? 'Walk-in' : 'Student'),
@@ -838,9 +1066,12 @@ export async function placeOrderAtomic(params: {
   const rawCampus = (params.campusId || '').trim().toUpperCase();
   const safeCampusId = CAMPUS_ID_RE.test(rawCampus) ? rawCampus : '';
 
-  // For online orders, preserve exact auth token email case so Firestore rule check always matches.
-  const tokenEmail = params.orderType === 'online' ? (auth.currentUser?.email ?? '') : '';
-  const rawEmail = (tokenEmail || params.notifyEmail || '').trim().slice(0, 254);
+  // For student online orders, fall back to the signed-in Firebase Auth email if notifyEmail was omitted.
+  const isSelfOnline =
+    params.orderType === 'online' && Boolean(auth.currentUser?.uid) && ownerId === auth.currentUser?.uid;
+  const rawEmail = (params.notifyEmail || (isSelfOnline ? auth.currentUser?.email ?? '' : ''))
+    .trim()
+    .slice(0, 254);
   const safeNotifyEmail = EMAIL_RE.test(rawEmail) ? rawEmail : '';
 
   const safePaymentMethod: PaymentMethod = VALID_PAYMENT_METHODS.has(params.paymentMethod)
@@ -868,10 +1099,15 @@ export async function placeOrderAtomic(params: {
     notify_whatsapp: '',
     order_type: params.orderType,
     status: 'received',
+    payment_method: safePaymentMethod,
+    payment_status: 'paid',
+    payment_ref: finalPaymentRef,
     total_amount: Math.round(totalAmount * 100) / 100,
     order_date: orderDate,
     item_count: Math.min(250, itemCount),
     items_summary: encodedSummary,
+    estimated_prep_minutes: estimatedPrepMinutes,
+    has_made_to_order: hasMadeToOrder,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -891,6 +1127,8 @@ export async function placeOrderAtomic(params: {
       image_path: safeImg,
       quantity: line.quantity,
       unit_price: line.item.price,
+      item_type: line.item.item_type,
+      prep_time_minutes: line.item.prep_time_minutes,
     });
     createdItems.push({
       id: lineId,
@@ -901,6 +1139,8 @@ export async function placeOrderAtomic(params: {
       name_en: line.item.name_en,
       name_hi: line.item.name_hi,
       image_path: safeImg || null,
+      item_type: line.item.item_type,
+      prep_time_minutes: line.item.prep_time_minutes,
     });
   });
 
@@ -928,6 +1168,8 @@ export async function placeOrderAtomic(params: {
       total_amount: Math.round(totalAmount * 100) / 100,
       order_date: orderDate,
       items_summary: baseItemsSummary,
+      estimated_prep_minutes: estimatedPrepMinutes,
+      has_made_to_order: hasMadeToOrder,
       created_at: nowIso,
       updated_at: nowIso,
       items: createdItems,
@@ -977,9 +1219,9 @@ export async function commitConfirmedUpiOrder(params: {
   return firestoreResult;
 }
 
-// Staff confirms payment received at the counter:
-// 1. Writes the confirmed paid order to Firestore with the exact same Token #.
-// 2. Marks the pending order paid on the server and records the counter transaction in the ledger.
+// Staff confirms a pending counter payment:
+// 1. Commits the paid order atomically to Firestore.
+// 2. Marks the server pending_order confirmed + records verified counter transaction + sends email receipt.
 export async function confirmPendingOrderPayment(params: {
   mode: 'staff';
   idToken: string;
@@ -989,22 +1231,27 @@ export async function confirmPendingOrderPayment(params: {
   paymentRef?: string;
   language: Language;
 }): Promise<
-  | { ok: true; order: OrderRecord; delivery: OrderNotificationDelivery | null }
+  | {
+      ok: true;
+      order: OrderRecord;
+      delivery: OrderNotificationDelivery | null;
+    }
   | { ok: false; unavailableItems: Array<{ id: string; name_en: string; name_hi: string }> }
 > {
   const safeMethod: PaymentMethod = VALID_PAYMENT_METHODS.has(params.paymentMethod)
     ? params.paymentMethod
     : 'cash_counter';
-  const cleanedRef = sanitizePaymentRef(params.paymentRef || '');
+  const cleanedRef = sanitizePaymentRef(params.paymentRef || params.order.payment_ref || '');
   const finalRef = cleanedRef.length >= 4 ? cleanedRef : generatePaymentRef(safeMethod);
 
+  const isOnlineStudent = params.order.order_type === 'online' && Boolean(params.order.user_id);
   const firestoreResult = await placeOrderAtomic({
-    userId: 'walk_in',
+    userId: isOnlineStudent ? String(params.order.user_id) : 'walk_in',
     orderNumber: params.order.order_number,
-    customerName: params.order.customer_name || 'Walk-in',
+    customerName: params.order.customer_name || (isOnlineStudent ? 'Student' : 'Walk-in'),
     campusId: params.order.campus_id,
     notifyEmail: params.order.notify_email,
-    orderType: 'walk_in',
+    orderType: isOnlineStudent ? 'online' : 'walk_in',
     paymentMethod: safeMethod,
     markPaidImmediately: true,
     paymentRef: finalRef,
@@ -1018,34 +1265,38 @@ export async function confirmPendingOrderPayment(params: {
     return firestoreResult;
   }
 
-  const response = await fetch(
-    `/api/pending-orders/${encodeURIComponent(params.order.id)}/staff-confirm`,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${params.idToken}`,
-      },
-      body: JSON.stringify({
-        paymentMethod: safeMethod,
-        paymentRef: finalRef,
-        confirmedOrderId: firestoreResult.order.id,
-        language: params.language,
-      }),
+  let delivery: OrderNotificationDelivery | null = null;
+  try {
+    const response = await fetch(
+      `/api/pending-orders/${encodeURIComponent(params.order.id)}/staff-confirm`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${params.idToken}`,
+        },
+        body: JSON.stringify({
+          paymentMethod: safeMethod,
+          paymentRef: finalRef,
+          confirmedOrderId: firestoreResult.order.id,
+          language: params.language,
+        }),
+      }
+    );
+    if (response.ok) {
+      const data = (await response.json().catch(() => ({}))) as {
+        delivery?: OrderNotificationDelivery | null;
+      };
+      delivery = data.delivery ?? null;
     }
-  );
-
-  if (!response.ok) {
-    return { ok: true, order: firestoreResult.order, delivery: null };
+  } catch {
+    // Non-fatal; order is already confirmed in Firestore.
   }
 
-  const data = (await response.json()) as {
-    delivery?: OrderNotificationDelivery | null;
-  };
   return {
     ok: true,
     order: firestoreResult.order,
-    delivery: data.delivery ?? null,
+    delivery,
   };
 }
 
@@ -1159,11 +1410,22 @@ export function formatOrderBillText(
       ? `भुगतान स्थिति: सफल (${methodLabel}${order.payment_ref ? ` · Ref: ${order.payment_ref}` : ''})`
       : `Payment Status: Verified & Paid (${methodLabel}${order.payment_ref ? ` · Ref: ${order.payment_ref}` : ''})`;
 
+  const prepSummary = computeOrderPrepSummary(order.items);
+  const effectivePrepMins =
+    typeof order.estimated_prep_minutes === 'number'
+      ? order.estimated_prep_minutes
+      : prepSummary.estimatedPrepMinutes;
+  const effectiveHasMade =
+    typeof order.has_made_to_order === 'boolean'
+      ? order.has_made_to_order
+      : prepSummary.hasMadeToOrder;
+  const prepLabel = formatOrderEstimatedPrep(effectivePrepMins, effectiveHasMade, language);
+
   return [
     headline,
     `${isHindi ? 'स्थिति' : 'Status'}: ${statusLabel}`,
-    `${isHindi ? 'टोकन नं.' : 'Token No'}: #${order.order_number}`,
     `${isHindi ? 'ऑर्डर आईडी' : 'Order ID'}: ${order.id}`,
+    `${isHindi ? 'अनुमानित तैयारी समय' : 'Estimated Preparation Time'}: ${prepLabel}`,
     order.campus_id ? `${isHindi ? 'कैंपस आईडी' : 'Campus ID'}: ${order.campus_id}` : '',
     order.customer_name ? `${isHindi ? 'ग्राहक' : 'Customer'}: ${order.customer_name}` : '',
     order.notify_email ? `${isHindi ? 'ईमेल' : 'Email'}: ${order.notify_email}` : '',
@@ -1198,6 +1460,16 @@ export async function triggerOrderNotification(params: {
     return null;
   }
 
+  const prepSummary = computeOrderPrepSummary(order.items);
+  const estimatedPrepMinutes =
+    typeof order.estimated_prep_minutes === 'number'
+      ? order.estimated_prep_minutes
+      : prepSummary.estimatedPrepMinutes;
+  const hasMadeToOrder =
+    typeof order.has_made_to_order === 'boolean'
+      ? order.has_made_to_order
+      : prepSummary.hasMadeToOrder;
+
   try {
     const response = await fetch('/api/notifications/order', {
       method: 'POST',
@@ -1218,11 +1490,15 @@ export async function triggerOrderNotification(params: {
         paymentRef: order.payment_ref || '',
         totalAmount: order.total_amount,
         orderDate: order.order_date || getTodayIsoDate(),
+        estimatedPrepMinutes,
+        hasMadeToOrder,
         language,
         items: order.items.map((line) => ({
           name: language === 'hi' ? line.name_hi : line.name_en,
           quantity: line.quantity,
           unitPrice: line.unit_price,
+          itemType: line.item_type,
+          prepTimeMinutes: line.prep_time_minutes,
         })),
       }),
     });
@@ -1474,63 +1750,170 @@ function csvEscape(value: string | number | null | undefined): string {
   return safe;
 }
 
-export async function exportOrdersCsvString(users: AuthUser[]): Promise<string> {
+async function fetchAdminAllPendingOrders(idToken?: string | null): Promise<OrderRecord[]> {
+  if (!idToken) return [];
+  try {
+    const response = await fetch('/api/pending-orders/admin/all', {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!response.ok) return [];
+    const data = (await response.json()) as { orders?: OrderRecord[] };
+    return Array.isArray(data.orders) ? data.orders : [];
+  } catch {
+    return [];
+  }
+}
+
+function formatExportDateTime(iso: string): string {
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  return new Date(ms).toLocaleString('en-IN', {
+    year: 'numeric',
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+export async function fetchOrdersExportRows(
+  users: AuthUser[],
+  idToken?: string | null
+): Promise<string[][]> {
   const emailByUid = new Map(users.map((u) => [u.uid, u.email]));
   let snap;
   try {
-    snap = await getDocs(query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(500)));
+    snap = await getDocs(query(collection(db, 'orders'), limit(500)));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'orders');
   }
 
+  const pendingServerOrders = await fetchAdminAllPendingOrders(idToken);
+
   const header = [
     'Order Number',
+    'Order Date',
     'Created At',
     'Order Type',
     'Status',
+    'Estimated Prep (min)',
     'Payment Method',
     'Payment Status',
     'Payment Ref',
     'Total (INR)',
     'Customer Name',
+    'Campus ID',
     'Customer Email',
     'Items',
   ];
-  const lines = [header.map(csvEscape).join(',')];
+
+  interface ExportEntry {
+    sortMs: number;
+    row: string[];
+  }
+
+  const entries: ExportEntry[] = [];
+  const confirmedIds = new Set<string>();
+  const confirmedNumbers = new Set<string>();
 
   for (const docSnap of snap.docs) {
     const data = docSnap.data();
+    const orderNumber = String(data.order_number ?? docSnap.id);
+    confirmedIds.add(docSnap.id);
+    confirmedNumbers.add(orderNumber);
+
     const uid = typeof data.user_id === 'string' ? data.user_id : '';
-    const email = uid === 'walk_in' ? '' : (emailByUid.get(uid) ?? '');
+    const directEmail = typeof data.notify_email === 'string' ? data.notify_email.trim() : '';
+    const email = directEmail || (uid === 'walk_in' ? '' : (emailByUid.get(uid) ?? ''));
     const parsedMeta = parsePaymentMetaFromSummary(String(data.items_summary ?? ''));
-    lines.push(
-      [
-        data.order_number ?? docSnap.id,
-        timestampToIso(data.createdAt),
-        data.order_type ?? 'online',
-        data.status ?? 'received',
-        data.payment_method ?? parsedMeta.paymentMethod ?? 'cash_counter',
-        data.payment_status ?? (data.status === 'pending_payment' ? 'pending' : 'paid'),
-        data.payment_ref ?? parsedMeta.paymentRef ?? '',
-        data.total_amount ?? 0,
-        data.customer_name ?? 'Walk-in',
+    const estPrepLabel =
+      typeof data.estimated_prep_minutes === 'number' && data.estimated_prep_minutes > 0
+        ? String(Math.round(data.estimated_prep_minutes))
+        : '0 (Instant)';
+    const createdIso = timestampToIso(data.createdAt);
+    const sortMs = Date.parse(createdIso);
+    const orderDate =
+      typeof data.order_date === 'string' && data.order_date.length === 10
+        ? data.order_date
+        : createdIso.slice(0, 10);
+
+    entries.push({
+      sortMs: Number.isNaN(sortMs) ? 0 : sortMs,
+      row: [
+        orderNumber,
+        orderDate,
+        formatExportDateTime(createdIso),
+        String(data.order_type ?? 'online'),
+        String(data.status ?? 'received'),
+        estPrepLabel,
+        String(data.payment_method ?? parsedMeta.paymentMethod ?? 'cash_counter'),
+        String(data.payment_status ?? (data.status === 'pending_payment' ? 'pending' : 'paid')),
+        String(data.payment_ref ?? parsedMeta.paymentRef ?? ''),
+        String(data.total_amount ?? 0),
+        String(data.customer_name ?? 'Walk-in'),
+        typeof data.campus_id === 'string' ? data.campus_id : '',
         email,
         parsedMeta.cleanSummary,
-      ]
-        .map(csvEscape)
-        .join(',')
-    );
+      ],
+    });
   }
 
-  return lines.join('\n');
+  for (const order of pendingServerOrders) {
+    if (
+      confirmedNumbers.has(order.order_number) ||
+      (order.confirmed_order_id && confirmedIds.has(order.confirmed_order_id))
+    ) {
+      continue;
+    }
+    const uid = order.user_id ?? '';
+    const email = (order.notify_email || '').trim() || (uid ? (emailByUid.get(uid) ?? '') : '');
+    const estPrepLabel =
+      typeof order.estimated_prep_minutes === 'number' && order.estimated_prep_minutes > 0
+        ? String(Math.round(order.estimated_prep_minutes))
+        : '0 (Instant)';
+    const sortMs = Date.parse(order.created_at);
+    const itemsText =
+      order.items_summary ||
+      order.items.map((line) => `${line.name_en} x${line.quantity}`).join('; ');
+
+    entries.push({
+      sortMs: Number.isNaN(sortMs) ? 0 : sortMs,
+      row: [
+        order.order_number,
+        order.order_date || order.created_at.slice(0, 10),
+        formatExportDateTime(order.created_at),
+        order.order_type,
+        order.status,
+        estPrepLabel,
+        order.payment_method,
+        order.payment_status,
+        order.payment_ref || '',
+        String(order.total_amount ?? 0),
+        order.customer_name || (order.order_type === 'walk_in' ? 'Walk-in' : 'Student'),
+        order.campus_id || '',
+        email,
+        itemsText,
+      ],
+    });
+  }
+
+  entries.sort((a, b) => b.sortMs - a.sortMs);
+  return [header, ...entries.map((entry) => entry.row)];
+}
+
+export async function exportOrdersCsvString(
+  users: AuthUser[],
+  idToken?: string | null
+): Promise<string> {
+  const rows = await fetchOrdersExportRows(users, idToken);
+  return `\uFEFF${rows.map((row) => row.map(csvEscape).join(',')).join('\r\n')}`;
 }
 
 export async function exportWasteCsvString(): Promise<string> {
   let snap;
   try {
-    snap = await getDocs(
-      query(collection(db, 'waste_records'), orderBy('createdAt', 'desc'), limit(500))
-    );
+    snap = await getDocs(query(collection(db, 'waste_records'), limit(500)));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'waste_records');
   }
@@ -1545,9 +1928,14 @@ export async function exportWasteCsvString(): Promise<string> {
     'Logged By',
     'Logged At',
   ];
+
+  const sortedDocs = [...snap.docs].sort(
+    (a, b) => Date.parse(timestampToIso(b.data().createdAt)) - Date.parse(timestampToIso(a.data().createdAt))
+  );
+
   const lines = [header.map(csvEscape).join(',')];
 
-  for (const docSnap of snap.docs) {
+  for (const docSnap of sortedDocs) {
     const data = docSnap.data();
     lines.push(
       [
@@ -1558,14 +1946,14 @@ export async function exportWasteCsvString(): Promise<string> {
         data.quantity ?? 0,
         data.reason ?? '',
         data.logged_by_name ?? '',
-        timestampToIso(data.createdAt),
+        formatExportDateTime(timestampToIso(data.createdAt)),
       ]
         .map(csvEscape)
         .join(',')
     );
   }
 
-  return lines.join('\n');
+  return `\uFEFF${lines.join('\r\n')}`;
 }
 
 // --- Student Help Desk Tickets ---
@@ -1647,12 +2035,14 @@ export function subscribeAllSupportTickets(
   onError: (err: unknown) => void
 ): Unsubscribe {
   const path = 'support_tickets';
-  const q = query(collection(db, 'support_tickets'), orderBy('createdAt', 'desc'), limit(100));
+  const q = query(collection(db, 'support_tickets'), limit(200));
 
   return onSnapshot(
     q,
     (snapshot) => {
-      const mapped = snapshot.docs.map((d) => mapSupportTicketDoc(d.id, d.data()));
+      const mapped = snapshot.docs
+        .map((d) => mapSupportTicketDoc(d.id, d.data()))
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
       onData(mapped);
     },
     (error) => {
@@ -1815,12 +2205,14 @@ export function subscribeAllReviewsAdmin(
   onError: (err: unknown) => void
 ): Unsubscribe {
   const path = 'reviews';
-  const q = query(collection(db, 'reviews'), orderBy('createdAt', 'desc'), limit(120));
+  const q = query(collection(db, 'reviews'), limit(200));
 
   return onSnapshot(
     q,
     (snapshot) => {
-      const mapped = snapshot.docs.map((d) => mapReviewDoc(d.id, d.data()));
+      const mapped = snapshot.docs
+        .map((d) => mapReviewDoc(d.id, d.data()))
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
       onData(mapped);
     },
     (error) => {

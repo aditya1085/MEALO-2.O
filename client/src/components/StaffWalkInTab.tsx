@@ -159,7 +159,11 @@ export function StaffWalkInTab({
             </div>
           </div>
 
-          <DigitalBillPanel order={savedOrder} delivery={savedDelivery} merchant={merchant} />
+          <DigitalBillPanel
+            order={savedOrder}
+            delivery={savedDelivery}
+            merchant={merchant}
+          />
 
           <div className="flex flex-col sm:flex-row gap-3">
             <button
@@ -206,7 +210,7 @@ export function StaffWalkInTab({
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
         <div className="lg:col-span-2 bg-white border border-[#E4DDD0] rounded-3xl divide-y divide-[#E4DDD0] overflow-hidden">
           {items.map((item) => {
-            const isSoldOut = item.is_available === 0;
+            const isSoldOut = Boolean(item.out_of_stock) || item.is_available === 0;
             const qty = quantities[item.id] ?? 0;
             const displayName = language === 'hi' ? item.name_hi : item.name_en;
 

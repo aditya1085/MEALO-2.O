@@ -240,7 +240,11 @@ export function AdminLoginPage({
 
   const nonAdminSignedIn = Boolean(user && user.role !== 'admin');
   const currentRoleLabel =
-    user?.role === 'staff' ? t('roleStaff') : t('roleStudent');
+    user?.role === 'staff'
+      ? t('roleStaff')
+      : user?.role === 'waste_collector'
+        ? t('roleWasteCollector')
+        : t('roleStudent');
 
   return (
     <div className="min-h-screen flex flex-col mealo-paper-surface text-[#1B243B]">

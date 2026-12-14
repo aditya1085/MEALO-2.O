@@ -9,6 +9,7 @@ import { adminRouter } from './server/routes/adminRoutes.ts';
 import { notificationRouter } from './server/routes/notificationRoutes.ts';
 import { paymentRouter } from './server/routes/paymentRoutes.ts';
 import { pendingOrdersRouter } from './server/routes/pendingOrdersRoutes.ts';
+import { wasteRouter } from './server/routes/wasteRoutes.ts';
 
 dotenv.config({ path: '.env.local' });
 dotenv.config();
@@ -38,6 +39,10 @@ async function startServer(): Promise<void> {
   app.use('/images/payment', (_req, res) => {
     res.status(404).end();
   });
+  app.use('/images/waste', express.static(path.resolve(process.cwd(), 'public', 'images', 'waste')));
+  app.use('/images/waste', (_req, res) => {
+    res.status(404).end();
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -50,10 +55,23 @@ async function startServer(): Promise<void> {
   app.use('/api/notifications', notificationRouter);
   app.use('/api/payments', paymentRouter);
   app.use('/api/pending-orders', pendingOrdersRouter);
+  app.use('/api/waste', wasteRouter);
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'not_found' });
   });
+
+  app.use(
+    '/api',
+    (err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      console.error('Unhandled API error:', err);
+      res.status(500).json({ error: 'internal_server_error' });
+    }
+  );
 
   let viteClose: (() => Promise<void>) | null = null;
 

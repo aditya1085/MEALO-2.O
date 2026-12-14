@@ -1,6 +1,7 @@
 // Authenticated API endpoint sending MEALO digital bills and order status alerts via Email.
 
-import { Router, type Response } from 'express';
+import { Router } from 'express';
+import { asyncHandler } from '../asyncHandler.ts';
 import { requireFirebaseVerifiedUser, type AuthenticatedRequest } from '../firebaseAuth.ts';
 import {
   buildTrackOrderUrl,
@@ -13,6 +14,7 @@ import {
   getMerchantSettlementAccount,
   type OrderPaymentMethod,
 } from '../paymentStore.ts';
+import { claimOrderEmailDispatch, releaseOrderEmailDispatch } from '../wasteStore.ts';
 
 const VALID_EVENTS = new Set<OrderEmailEvent>([
   'payment_pending',
@@ -37,6 +39,8 @@ interface ValidatedItem {
   name: string;
   quantity: number;
   unitPrice: number;
+  itemType?: 'ready_to_serve' | 'made_to_order';
+  prepTimeMinutes?: number;
 }
 
 export const notificationRouter = Router();
@@ -44,7 +48,7 @@ export const notificationRouter = Router();
 notificationRouter.post(
   '/order',
   requireFirebaseVerifiedUser,
-  async (req: AuthenticatedRequest, res: Response) => {
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const body = req.body as Record<string, unknown> | undefined;
     if (!body || typeof body !== 'object') {
       res.status(400).json({ error: 'invalid_payload' });
@@ -91,14 +95,28 @@ notificationRouter.post(
     }
 
     const caller = req.firebaseUser!;
+    const callerRole = await fetchCallerFirestoreRole(req);
+    if (callerRole === 'waste_collector') {
+      res.status(403).json({ error: 'forbidden_for_collector' });
+      return;
+    }
+    if ((event === 'ready' || event === 'collected') && callerRole !== 'staff' && callerRole !== 'admin') {
+      res.status(403).json({ error: 'staff_or_admin_only' });
+      return;
+    }
     const callerEmail = (caller.email || '').trim().toLowerCase();
     if (recipientEmail && recipientEmail !== callerEmail) {
-      const role = await fetchCallerFirestoreRole(req);
-      if (role !== 'staff' && role !== 'admin') {
+      if (callerRole !== 'staff' && callerRole !== 'admin') {
         res.status(403).json({ error: 'forbidden_recipient' });
         return;
       }
     }
+
+    const estimatedPrepMinutes =
+      typeof body.estimatedPrepMinutes === 'number' && Number.isFinite(body.estimatedPrepMinutes)
+        ? Math.max(0, Math.min(240, Math.round(body.estimatedPrepMinutes)))
+        : 0;
+    const hasMadeToOrder = body.hasMadeToOrder === true || estimatedPrepMinutes > 0;
 
     const rawItems = Array.isArray(body.items) ? body.items.slice(0, 50) : [];
     const items: ValidatedItem[] = [];
@@ -108,6 +126,14 @@ notificationRouter.post(
       const name = typeof itemObj.name === 'string' ? itemObj.name.trim().slice(0, 100) : '';
       const quantity = Math.floor(Number(itemObj.quantity));
       const unitPrice = Number(itemObj.unitPrice);
+      const itemType =
+        itemObj.itemType === 'made_to_order' || itemObj.itemType === 'ready_to_serve'
+          ? itemObj.itemType
+          : undefined;
+      const prepTimeMinutes =
+        typeof itemObj.prepTimeMinutes === 'number' && Number.isFinite(itemObj.prepTimeMinutes)
+          ? Math.max(0, Math.min(180, Math.round(itemObj.prepTimeMinutes)))
+          : undefined;
       if (
         !name ||
         !Number.isFinite(quantity) ||
@@ -119,7 +145,7 @@ notificationRouter.post(
       ) {
         continue;
       }
-      items.push({ name, quantity, unitPrice });
+      items.push({ name, quantity, unitPrice, itemType, prepTimeMinutes });
     }
 
     if (items.length === 0) {
@@ -133,25 +159,35 @@ notificationRouter.post(
 
     const finalRecipient = recipientEmail || callerEmail;
     if (finalRecipient && emailConfigured) {
-      const emailResult = await sendOrderNotificationEmail({
-        to: finalRecipient,
-        event,
-        orderId,
-        orderNumber,
-        orderType,
-        customerName,
-        campusId,
-        paymentMethod,
-        paymentStatus,
-        paymentRef,
-        settledToLabel: `${merchant.account_holder_name} (${merchant.bank_name} •••• ${merchant.account_last4})`,
-        totalAmount: Math.round(totalAmount * 100) / 100,
-        orderDate,
-        language,
-        trackOrderUrl: buildTrackOrderUrl(orderNumber),
-        items,
-      }).catch(() => ({ sent: false }));
-      emailSent = emailResult.sent;
+      const claimed = claimOrderEmailDispatch(orderNumber, event, finalRecipient);
+      if (claimed) {
+        const emailResult = await sendOrderNotificationEmail({
+          to: finalRecipient,
+          event,
+          orderId,
+          orderNumber,
+          orderType,
+          customerName,
+          campusId,
+          paymentMethod,
+          paymentStatus,
+          paymentRef,
+          settledToLabel: `${merchant.account_holder_name} (${merchant.bank_name} •••• ${merchant.account_last4})`,
+          totalAmount: Math.round(totalAmount * 100) / 100,
+          orderDate,
+          estimatedPrepMinutes,
+          hasMadeToOrder,
+          language,
+          trackOrderUrl: buildTrackOrderUrl(orderNumber),
+          items,
+        }).catch(() => ({ sent: false }));
+        emailSent = emailResult.sent;
+        if (!emailSent) {
+          releaseOrderEmailDispatch(orderNumber, event);
+        }
+      } else {
+        emailSent = true;
+      }
     }
 
     res.json({
@@ -159,5 +195,5 @@ notificationRouter.post(
       emailSent,
       emailConfigured,
     });
-  }
+  })
 );

@@ -4,15 +4,24 @@ import {
   AlertCircle,
   AlertTriangle,
   Banknote,
+  Clock,
+  Flame,
   QrCode,
   RefreshCw,
   ShieldCheck,
   UtensilsCrossed,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLanguage } from '../context/LanguageContext';
-import { getPaymentMethodText } from '../lib/firestoreApi';
+import { getPaymentMethodText, isPendingServerOrder } from '../lib/firestoreApi';
+import {
+  computeOrderPrepSummary,
+  formatOrderEstimatedPrep,
+  formatPrepTimeBadge,
+  inferMenuItemMeta,
+} from '../lib/menuDefaults';
 import type { OrderRecord, OrderStatus, PaymentConfig } from '../lib/types';
 import { DigitalBillPanel } from './DigitalBillPanel';
 import { FoodImage } from './FoodImage';
@@ -139,7 +148,9 @@ export function StudentOrdersTab({
   function renderOrderCard(order: OrderRecord, isCurrent: boolean) {
     const isPendingPayment = order.status === 'pending_payment';
     const isTracked = Boolean(trackedOrderNumber && order.order_number === trackedOrderNumber);
-    const canCancel = order.status === 'pending_payment' || order.status === 'received';
+    const canCancel =
+      order.status === 'pending_payment' ||
+      (order.status === 'received' && !isPendingServerOrder(order.id));
     const isConfirmingCancel = confirmingCancelId === order.id;
     const isCancelling = cancellingId === order.id;
     const isConfirmingThis = confirmingOrderId === order.id;
@@ -205,6 +216,35 @@ export function StudentOrdersTab({
         </div>
 
         {isCurrent && <OrderProgressBar status={order.status} />}
+
+        {isCurrent && (() => {
+          const fallbackPrep = computeOrderPrepSummary(order.items);
+          const hasMade = order.has_made_to_order ?? fallbackPrep.hasMadeToOrder;
+          const estMins =
+            typeof order.estimated_prep_minutes === 'number'
+              ? order.estimated_prep_minutes
+              : fallbackPrep.estimatedPrepMinutes;
+          return (
+            <div
+              className={`rounded-2xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                hasMade
+                  ? 'bg-[#FFF9ED] border-[#E5A11E]/45 text-[#8C5308]'
+                  : 'bg-[#EEF6F2] border-[#1B6B4A]/25 text-[#14583B]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5 font-bold">
+                <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {t('estimatedOrderPrepLabel')}:{' '}
+                  <span className="tabular-nums">
+                    {formatOrderEstimatedPrep(estMins, hasMade, language)}
+                  </span>
+                </span>
+              </span>
+              <span className="text-[11px] opacity-85">{t('prepTimeDisclaimer')}</span>
+            </div>
+          );
+        })()}
 
         {/* Direct UPI QR Scanner & UTR Confirmation for Unpaid Orders */}
         {isPendingPayment && (
@@ -281,15 +321,40 @@ export function StudentOrdersTab({
         <div className="border-t border-[#E4DDD0] pt-3.5 space-y-2.5">
           {order.items.map((line) => {
             const displayName = language === 'hi' ? line.name_hi : line.name_en;
+            const inferred = inferMenuItemMeta(line.name_en);
+            const itemType = line.item_type ?? inferred.item_type;
+            const prepMins =
+              typeof line.prep_time_minutes === 'number'
+                ? line.prep_time_minutes
+                : inferred.prep_time_minutes;
+            const isMade = itemType === 'made_to_order';
+
             return (
               <div key={line.id} className="flex items-center justify-between gap-3 text-sm">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-12 sm:w-14 shrink-0">
                     <FoodImage src={line.image_path} alt={displayName} compact />
                   </div>
-                  <span className="text-[#1B243B] font-medium truncate">
-                    {displayName} × {line.quantity}
-                  </span>
+                  <div className="min-w-0">
+                    <span className="block text-[#1B243B] font-medium truncate">
+                      {displayName} × {line.quantity}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 text-[11px] font-semibold mt-0.5 ${
+                        isMade ? 'text-[#8C5308]' : 'text-[#14583B]'
+                      }`}
+                    >
+                      {isMade ? (
+                        <Flame className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Zap className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>
+                        {isMade ? t('badgeMadeToOrder') : t('badgeReadyToServe')} ·{' '}
+                        {formatPrepTimeBadge(itemType, prepMins, language)}
+                      </span>
+                    </span>
+                  </div>
                 </div>
                 <span className="text-[#5A6275] font-medium tabular-nums shrink-0">
                   ₹{line.unit_price * line.quantity}

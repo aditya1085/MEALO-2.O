@@ -198,12 +198,16 @@ export interface OrderNotificationEmailPayload {
   settledToLabel?: string;
   totalAmount: number;
   orderDate: string;
+  estimatedPrepMinutes?: number;
+  hasMadeToOrder?: boolean;
   language: LanguageCode;
   trackOrderUrl?: string | null;
   items: Array<{
     name: string;
     quantity: number;
     unitPrice: number;
+    itemType?: 'ready_to_serve' | 'made_to_order';
+    prepTimeMinutes?: number;
   }>;
 }
 
@@ -213,13 +217,13 @@ function getEmailPaymentMethodLabel(
 ): string {
   switch (method) {
     case 'upi':
-      return isHindi ? 'डायरेक्ट UPI (QR स्कैन)' : 'Direct UPI (QR Scan)';
+      return isHindi ? 'डायरेक्ट UPI (QR स्कैन)' : 'Direct UPI (GPay / PhonePe / Paytm)';
     case 'card':
       return isHindi ? 'डेबिट / क्रेडिट कार्ड' : 'Debit / Credit Card';
     case 'campus_wallet':
       return isHindi ? 'कैंपस वॉलेट' : 'Campus Wallet';
     case 'cash_counter':
-      return isHindi ? 'काउंटर पर नकद' : 'Cash at Counter';
+      return isHindi ? 'काउंटर पर नकद' : 'Pay at Counter (Cash)';
   }
 }
 
@@ -241,37 +245,33 @@ export async function sendOrderNotificationEmail(
   const safeSettledTo = escapeHtml(payload.settledToLabel || 'MEALO Campus Canteen');
   const safeDate = escapeHtml(payload.orderDate || '');
   const safePaymentMethod = escapeHtml(getEmailPaymentMethodLabel(payload.paymentMethod, isHindi));
-  const safePaymentRef = escapeHtml(payload.paymentRef || '');
+  const safePaymentRef = escapeHtml(payload.paymentRef || '—');
   const isPaid = payload.paymentStatus === 'paid';
+  const finalTotal = Math.round(payload.totalAmount * 100) / 100;
 
   const resolvedTrackUrl =
     sanitizeHttpUrl(payload.trackOrderUrl) ?? buildTrackOrderUrl(payload.orderNumber);
   const safeTrackUrl = resolvedTrackUrl ? escapeHtml(resolvedTrackUrl) : '';
-  const showTrackButton =
-    Boolean(safeTrackUrl) &&
-    (payload.event === 'received' ||
-      payload.event === 'ready' ||
-      payload.event === 'payment_pending' ||
-      payload.event === 'collected');
+  const showTrackButton = Boolean(safeTrackUrl);
 
   const subject = (() => {
     switch (payload.event) {
       case 'payment_pending':
         return isHindi
-          ? `MEALO टोकन #${payload.orderNumber} — भुगतान बाकी है (ऑर्डर कन्फर्म नहीं)`
-          : `MEALO Token #${payload.orderNumber} — Payment Pending (Not Confirmed Yet)`;
+          ? `MEALO टोकन #${payload.orderNumber} — भुगतान बाकी है`
+          : `MEALO Token #${payload.orderNumber} — Payment Pending`;
       case 'received':
         return isHindi
-          ? `आपका MEALO ऑर्डर #${payload.orderNumber} कन्फर्म हो गया है!`
-          : `Your MEALO Order #${payload.orderNumber} Has Been Confirmed!`;
+          ? `MEALO डिजिटल बिल और टोकन #${payload.orderNumber} — ऑर्डर कन्फर्म`
+          : `MEALO Digital Bill & Token #${payload.orderNumber} — Order Confirmed`;
       case 'ready':
         return isHindi
           ? `MEALO टोकन #${payload.orderNumber} — काउंटर पर तैयार है`
           : `MEALO Token #${payload.orderNumber} — Ready for Pickup`;
       case 'collected':
         return isHindi
-          ? `MEALO ऑर्डर #${payload.orderNumber} — पूरा हो गया (रसीद)`
-          : `MEALO Order #${payload.orderNumber} — Completed & Collected`;
+          ? `MEALO ऑर्डर #${payload.orderNumber} — पूरा हो गया`
+          : `MEALO Order #${payload.orderNumber} — Collected & Completed`;
       case 'cancelled':
         return isHindi
           ? `MEALO ऑर्डर #${payload.orderNumber} — रद्द किया गया`
@@ -279,33 +279,39 @@ export async function sendOrderNotificationEmail(
     }
   })();
 
-  const badgeColors: Record<OrderEmailEvent, { bg: string; fg: string; labelEn: string; labelHi: string }> = {
-    payment_pending: { bg: '#FFF3D6', fg: '#B77911', labelEn: 'Payment Pending · Not Confirmed', labelHi: 'भुगतान बाकी · कन्फर्म नहीं' },
-    received: { bg: '#DCF0E6', fg: '#1B6B4A', labelEn: 'Order Confirmed · Paid', labelHi: 'ऑर्डर कन्फर्म · भुगतान सफल' },
-    ready: { bg: '#DCF0E6', fg: '#1B6B4A', labelEn: 'Ready for Pickup', labelHi: 'पिकअप के लिए तैयार' },
-    collected: { bg: '#DCF0E6', fg: '#1B6B4A', labelEn: 'Order Completed & Collected', labelHi: 'ऑर्डर पूरा और दे दिया गया' },
-    cancelled: { bg: '#FDECEC', fg: '#C03B2B', labelEn: 'Order Cancelled', labelHi: 'ऑर्डर रद्द' },
-  };
+  const statusText = (() => {
+    switch (payload.event) {
+      case 'payment_pending':
+        return isHindi ? 'भुगतान बाकी है' : 'Payment Pending';
+      case 'received':
+        return isHindi ? 'ऑर्डर कन्फर्म (मिल गया)' : 'Order Confirmed (Received)';
+      case 'ready':
+        return isHindi ? 'काउंटर पर तैयार है' : 'Ready for Pickup';
+      case 'collected':
+        return isHindi ? 'ले लिया गया (पूरा हुआ)' : 'Completed & Collected';
+      case 'cancelled':
+        return isHindi ? 'रद्द किया गया' : 'Cancelled';
+    }
+  })();
 
-  const badge = badgeColors[payload.event];
   const introText = (() => {
     switch (payload.event) {
       case 'payment_pending':
         return isHindi
-          ? 'भुगतान अभी पूरा नहीं हुआ है — कृपया पहले भुगतान की पुष्टि करें। जब तक भुगतान पूरा नहीं होता, आपका ऑर्डर कन्फर्म नहीं होगा।'
-          : 'Payment is not done yet — please confirm your payment first. Your order is not confirmed until payment is completed.';
+          ? 'आपका ऑर्डर बनाया गया है लेकिन भुगतान अभी बाकी है। कृपया कैंटीन के UPI QR पर भुगतान करें या काउंटर पर नकद देकर ऑर्डर कन्फर्म करें।'
+          : 'Your order has been reserved and is awaiting payment. Please complete Direct UPI payment or pay at the canteen counter to confirm your order.';
       case 'received':
         return isHindi
-          ? 'आपका ऑर्डर कन्फर्म हो गया है और किचन में भेज दिया गया है! नीचे दिए गए लिंक से अपने ऑर्डर की लाइव स्थिति ट्रैक करें और तैयार होने पर काउंटर पर टोकन नंबर दिखाएं।'
-          : 'Your order has been confirmed and sent to the kitchen! Use the button below to track your live order status and show your Token Number at the counter once Ready.';
+          ? 'आपका भुगतान सफल हो गया है और आपका ऑर्डर किचन में भेज दिया गया है। काउंटर पर अपना टोकन दिखाएं।'
+          : 'Your payment has been received and your order is confirmed! Show your token number at the canteen counter when ready.';
       case 'ready':
         return isHindi
-          ? 'आपका ऑर्डर काउंटर पर तैयार है! कृपया आकर अपना खाना लें।'
-          : 'Your canteen order is ready at the counter! Please pick it up with your Token Number.';
+          ? 'आपका ऑर्डर काउंटर पर तैयार है! कृपया आकर अपना खाना लें और अपना टोकन दिखाएं।'
+          : 'Your canteen order is ready at the counter! Please pick it up with your token number.';
       case 'collected':
         return isHindi
-          ? 'आपका ऑर्डर सफलतापूर्वक पूरा हो गया है और आपको दे दिया गया है। नीचे आपकी अंतिम रसीद है।'
-          : 'Your order has been completed and collected. Below is your final MEALO bill receipt for your records.';
+          ? 'आपका ऑर्डर सफलतापूर्वक पूरा हो गया है। धन्यवाद!'
+          : 'Your order has been collected and completed. Thank you!';
       case 'cancelled':
         return isHindi
           ? 'आपका कैंटीन ऑर्डर रद्द कर दिया गया है।'
@@ -313,145 +319,303 @@ export async function sendOrderNotificationEmail(
     }
   })();
 
+  const estimatedPrepLabel =
+    payload.hasMadeToOrder &&
+    typeof payload.estimatedPrepMinutes === 'number' &&
+    payload.estimatedPrepMinutes > 0
+      ? isHindi
+        ? `लगभग ${Math.round(payload.estimatedPrepMinutes)} मिनट`
+        : `Approx. ${Math.round(payload.estimatedPrepMinutes)} minutes`
+      : isHindi
+        ? 'तुरंत उपलब्ध (0–2 मिनट)'
+        : 'Available Instantly (0–2 Minutes)';
+
+  const prepDisclaimer = isHindi
+    ? 'तैयारी का समय अनुमानित है और कैंटीन के कार्यभार के अनुसार बदल सकता है।'
+    : 'Preparation time is approximate and may vary based on canteen workload.';
+
   const rowsHtml = payload.items
     .map((item) => {
+      const unitPrice = Math.round(item.unitPrice * 100) / 100;
       const lineTotal = Math.round(item.unitPrice * item.quantity * 100) / 100;
+      const itemSubTag =
+        item.itemType === 'made_to_order'
+          ? isHindi
+            ? `ऑर्डर पर तैयार · लगभग ${Math.max(1, Math.round(item.prepTimeMinutes ?? 10))} मिनट`
+            : `Made to Order · ~${Math.max(1, Math.round(item.prepTimeMinutes ?? 10))} min`
+          : item.itemType === 'ready_to_serve'
+            ? isHindi
+              ? 'तुरंत उपलब्ध (0–2 मिनट)'
+              : 'Ready to Serve · 0–2 min'
+            : '';
       return `
         <tr>
-          <td style="padding:10px 8px; border-bottom:1px solid #E4DDD0; color:#1B243B; font-size:14px;">${escapeHtml(item.name)}</td>
-          <td style="padding:10px 8px; border-bottom:1px solid #E4DDD0; color:#5A6275; font-size:14px; text-align:center;">${item.quantity}</td>
-          <td style="padding:10px 8px; border-bottom:1px solid #E4DDD0; color:#17378C; font-weight:700; font-size:14px; text-align:right;">₹${lineTotal}</td>
+          <td style="padding:9px 8px; border-bottom:1px solid #E4DDD0; color:#1B243B; font-size:13px;">
+            <strong style="color:#1B243B;">${escapeHtml(item.name)}</strong>
+            ${itemSubTag ? `<div style="font-size:11px; color:#5A6275; margin-top:2px;">${escapeHtml(itemSubTag)}</div>` : ''}
+          </td>
+          <td style="padding:9px 8px; border-bottom:1px solid #E4DDD0; color:#1B243B; font-size:13px; text-align:center;">${item.quantity}</td>
+          <td style="padding:9px 8px; border-bottom:1px solid #E4DDD0; color:#5A6275; font-size:13px; text-align:right;">₹${unitPrice}</td>
+          <td style="padding:9px 8px; border-bottom:1px solid #E4DDD0; color:#17378C; font-weight:700; font-size:13px; text-align:right;">₹${lineTotal}</td>
         </tr>
       `;
     })
     .join('');
 
-  const paymentSummaryText = isPaid
-    ? isHindi
-      ? `भुगतान सफल (${safePaymentMethod}${safePaymentRef ? ` · Ref: ${safePaymentRef}` : ''})`
-      : `Paid via ${safePaymentMethod}${safePaymentRef ? ` · Ref: ${safePaymentRef}` : ''}`
-    : isHindi
-      ? `भुगतान बाकी है (${safePaymentMethod}) — कृपया पहले भुगतान की पुष्टि करें`
-      : `Payment Pending (${safePaymentMethod}) — Please confirm payment first`;
+  const html = `
+    <div style="font-family: Arial, sans-serif; background:#F7F2E8; padding:24px 12px; color:#1B243B;">
+      <div style="max-width:580px; margin:0 auto; background:#FFFFFF; border:1px solid #E4DDD0; border-radius:20px; overflow:hidden;">
+        <div style="background:#17378C; padding:20px 24px; color:#FFFFFF;">
+          <p style="margin:0; font-size:20px; font-weight:800;">MEALO</p>
+          <p style="margin:4px 0 0; font-size:13px; color:#DCE5FA;">${escapeHtml(statusText)}</p>
+        </div>
+
+        <div style="padding:24px;">
+          <p style="margin:0 0 16px; font-size:14px; line-height:1.6; color:#374151;">
+            ${isHindi ? `नमस्ते <strong>${safeName}</strong>,` : `Hi <strong>${safeName}</strong>,`} ${introText}
+          </p>
+
+          <div style="background:#FAF7F0; border:1px solid #E4DDD0; border-radius:14px; padding:16px; margin-bottom:18px;">
+            <table style="width:100%; border-collapse:collapse;">
+              <tr>
+                <td>
+                  <p style="margin:0; font-size:11px; font-weight:700; color:#5A6275; text-transform:uppercase;">
+                    ${isHindi ? 'टोकन नंबर' : 'TOKEN NUMBER'}
+                  </p>
+                  <p style="margin:4px 0 0; font-size:26px; font-weight:800; color:#17378C;">#${safeOrderNumber}</p>
+                </td>
+                <td style="text-align:right;">
+                  <p style="margin:0; font-size:11px; font-weight:700; color:#5A6275; text-transform:uppercase;">
+                    ${isPaid ? (isHindi ? 'कुल भुगतान' : 'TOTAL PAID') : (isHindi ? 'देय राशि' : 'AMOUNT DUE')}
+                  </p>
+                  <p style="margin:4px 0 0; font-size:24px; font-weight:800; color:${isPaid ? '#1B6B4A' : '#B77911'};">₹${finalTotal}</p>
+                </td>
+              </tr>
+            </table>
+          </div>
+
+          <table style="width:100%; border-collapse:collapse; margin-bottom:16px;">
+            <thead>
+              <tr style="background:#FAF7F0; border-bottom:1px solid #E4DDD0;">
+                <th style="padding:8px; text-align:left; font-size:11px; color:#5A6275;">${isHindi ? 'व्यंजन' : 'Item'}</th>
+                <th style="padding:8px; text-align:center; font-size:11px; color:#5A6275;">${isHindi ? 'मात्रा' : 'Qty'}</th>
+                <th style="padding:8px; text-align:right; font-size:11px; color:#5A6275;">${isHindi ? 'दर' : 'Rate'}</th>
+                <th style="padding:8px; text-align:right; font-size:11px; color:#5A6275;">${isHindi ? 'कुल' : 'Total'}</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+
+          <table style="width:100%; border-collapse:collapse; background:#FAF7F0; border:1px solid #E4DDD0; border-radius:12px;">
+            <tr>
+              <td style="padding:8px 12px; font-size:12px; color:#5A6275;">${isHindi ? 'ऑर्डर आईडी' : 'Order ID'}</td>
+              <td style="padding:8px 12px; font-size:12px; font-weight:700; color:#1B243B; text-align:right;">${safeOrderId}</td>
+            </tr>
+            <tr>
+              <td style="padding:8px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">${isHindi ? 'कैंपस आईडी' : 'Campus ID'}</td>
+              <td style="padding:8px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:700; color:#1B243B; text-align:right;">${safeCampusId}</td>
+            </tr>
+            <tr>
+              <td style="padding:8px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">${isHindi ? 'तारीख' : 'Order Date'}</td>
+              <td style="padding:8px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:700; color:#1B243B; text-align:right;">${safeDate}</td>
+            </tr>
+            <tr>
+              <td style="padding:8px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">${isHindi ? 'अनुमानित तैयारी समय' : 'Estimated Preparation Time'}</td>
+              <td style="padding:8px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:700; color:#17378C; text-align:right;">${escapeHtml(estimatedPrepLabel)}</td>
+            </tr>
+            <tr>
+              <td style="padding:8px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">${isHindi ? 'भुगतान विधि' : 'Payment Method'}</td>
+              <td style="padding:8px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:700; color:#1B243B; text-align:right;">${safePaymentMethod}</td>
+            </tr>
+            <tr>
+              <td style="padding:8px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">${isHindi ? 'भुगतान संदर्भ / UTR' : 'Payment Ref / UTR'}</td>
+              <td style="padding:8px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:700; color:#17378C; text-align:right;">${safePaymentRef}</td>
+            </tr>
+            <tr>
+              <td style="padding:8px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">${isHindi ? 'भुगतान स्थिति' : 'Payment Status'}</td>
+              <td style="padding:8px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:700; color:${isPaid ? '#1B6B4A' : '#B77911'}; text-align:right;">${isPaid ? (isHindi ? 'सफल (PAID)' : 'Paid') : (isHindi ? 'बाकी है' : 'Pending')}</td>
+            </tr>
+            <tr>
+              <td style="padding:8px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">${isHindi ? 'प्राप्तकर्ता खाता' : 'Settled To'}</td>
+              <td style="padding:8px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:600; color:#1B243B; text-align:right;">${safeSettledTo}</td>
+            </tr>
+          </table>
+
+          <p style="margin:10px 0 0; font-size:11px; color:#5A6275; font-style:italic;">
+            ${escapeHtml(prepDisclaimer)}
+          </p>
+
+          ${
+            showTrackButton
+              ? `
+          <div style="text-align:center; margin-top:20px;">
+            <a href="${safeTrackUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block; background:#17378C; color:#FFFFFF; text-decoration:none; font-weight:700; font-size:14px; padding:11px 24px; border-radius:999px;">
+              ${isHindi ? 'ऑर्डर ट्रैक करें →' : 'Track Your Order →'}
+            </a>
+          </div>
+          `
+              : ''
+          }
+        </div>
+      </div>
+    </div>
+  `;
+
+  const textItems = payload.items
+    .map((item) => `- ${item.name} x ${item.quantity} = INR ${Math.round(item.unitPrice * item.quantity * 100) / 100}`)
+    .join('\n');
+
+  const text = [
+    subject,
+    '',
+    introText,
+    '',
+    `Token: #${payload.orderNumber}`,
+    `Order ID: ${payload.orderId}`,
+    `Customer: ${payload.customerName}`,
+    `Campus ID: ${payload.campusId || 'N/A'}`,
+    `Order Date: ${payload.orderDate}`,
+    `Estimated Preparation Time: ${estimatedPrepLabel}`,
+    `Payment Method: ${getEmailPaymentMethodLabel(payload.paymentMethod, isHindi)}`,
+    `Payment Ref: ${payload.paymentRef || 'N/A'}`,
+    `Payment Status: ${isPaid ? 'Paid' : 'Pending'}`,
+    `Settled To: ${payload.settledToLabel || 'MEALO Campus Canteen'}`,
+    '',
+    textItems,
+    '',
+    `${isPaid ? 'Total Paid' : 'Total Due'}: INR ${finalTotal}`,
+    resolvedTrackUrl ? `Track your order: ${resolvedTrackUrl}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  try {
+    await transporter.sendMail({
+      from,
+      to: payload.to,
+      subject,
+      text,
+      html,
+    });
+    return { sent: true };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'smtp_send_failed';
+    return { sent: false, reason: message.slice(0, 240) };
+  }
+}
+
+export async function sendWasteNotificationEmail(params: {
+  to: string;
+  recipientName: string;
+  title: string;
+  message: string;
+  requestCode: string;
+  canteenName: string;
+  wasteType: string;
+  quantityLabel: string;
+  pickupLocation: string;
+  scheduleLabel?: string;
+  portalPath: '/admin' | '/staff' | '/waste_collector';
+}): Promise<{ sent: boolean; reason?: string }> {
+  if (!isMailerConfigured() || !params.to.trim()) {
+    return { sent: false, reason: 'smtp_not_configured' };
+  }
+
+  const { from } = getSmtpConfig();
+  const transporter = createTransporter();
+
+  const safeRecipient = escapeHtml(params.recipientName || 'Team Member');
+  const safeTitle = escapeHtml(params.title);
+  const safeMessage = escapeHtml(params.message);
+  const safeCode = escapeHtml(params.requestCode);
+  const safeCanteen = escapeHtml(params.canteenName);
+  const safeType = escapeHtml(params.wasteType);
+  const safeQty = escapeHtml(params.quantityLabel);
+  const safeLocation = escapeHtml(params.pickupLocation);
+  const safeSchedule = escapeHtml(params.scheduleLabel || '');
+
+  let portalUrl: string | null = null;
+  const rawBase = process.env.APP_URL?.trim() || '';
+  if (rawBase) {
+    try {
+      const parsed = new URL(rawBase);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        portalUrl = new URL(params.portalPath, parsed.origin).toString();
+      }
+    } catch {
+      portalUrl = null;
+    }
+  }
+  const safePortalUrl = portalUrl ? escapeHtml(portalUrl) : '';
 
   const html = `
     <div style="font-family: Arial, sans-serif; background:#F7F2E8; padding:24px; color:#1B243B;">
       <div style="max-width:560px; margin:0 auto; background:#FFFFFF; border:1px solid #E4DDD0; border-radius:20px; padding:24px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
-          <p style="margin:0; font-size:22px; font-weight:700; color:#17378C;">MEALO</p>
-          <span style="display:inline-block; padding:6px 12px; border-radius:999px; background:${badge.bg}; color:${badge.fg}; font-size:12px; font-weight:700;">
-            ${isHindi ? badge.labelHi : badge.labelEn}
-          </span>
-        </div>
-
-        <p style="margin:0 0 16px; font-size:14px; color:#5A6275;">
-          ${isHindi ? `नमस्ते ${safeName},` : `Hi ${safeName},`} ${introText}
-        </p>
-
-        <div style="background:#17378C; color:#FFFFFF; border-radius:16px; padding:18px; margin-bottom:18px;">
-          <table style="width:100%; border-collapse:collapse;">
-            <tr>
-              <td>
-                <p style="margin:0; font-size:11px; color:rgba(255,255,255,0.75);">${isHindi ? 'टोकन नंबर' : 'PICKUP TOKEN'}</p>
-                <p style="margin:4px 0 0; font-size:28px; font-weight:700; color:#FFFFFF;">#${safeOrderNumber}</p>
-              </td>
-              <td style="text-align:right;">
-                <p style="margin:0; font-size:11px; color:rgba(255,255,255,0.75);">${isHindi ? 'कुल बिल' : 'TOTAL BILL'}</p>
-                <p style="margin:4px 0 0; font-size:24px; font-weight:700; color:#E5A11E;">₹${payload.totalAmount}</p>
-              </td>
-            </tr>
-          </table>
-        </div>
-
-        <table style="width:100%; border-collapse:collapse; margin-bottom:16px; background:#FAF7F0; border:1px solid #E4DDD0; border-radius:12px;">
+        <p style="margin:0 0 6px; font-size:20px; font-weight:700; color:#17378C;">MEALO · Waste Management</p>
+        <p style="margin:0 0 14px; font-size:15px; font-weight:700; color:#1B243B;">${safeTitle}</p>
+        <p style="margin:0 0 16px; font-size:14px; color:#5A6275;">Hi ${safeRecipient}, ${safeMessage}</p>
+        <table style="width:100%; border-collapse:collapse; background:#FAF7F0; border:1px solid #E4DDD0; border-radius:12px;">
           <tr>
-            <td style="padding:10px 12px; font-size:12px; color:#5A6275;">${isHindi ? 'ऑर्डर आईडी' : 'Order ID'}</td>
-            <td style="padding:10px 12px; font-size:12px; font-weight:700; color:#1B243B; text-align:right;">${safeOrderId}</td>
+            <td style="padding:10px 12px; font-size:12px; color:#5A6275;">Request Code</td>
+            <td style="padding:10px 12px; font-size:12px; font-weight:700; color:#17378C; text-align:right;">${safeCode}</td>
           </tr>
           <tr>
-            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">${isHindi ? 'कैंपस आईडी' : 'Campus ID'}</td>
-            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:700; color:#17378C; text-align:right;">${safeCampusId}</td>
+            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">Canteen</td>
+            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:700; color:#1B243B; text-align:right;">${safeCanteen}</td>
           </tr>
           <tr>
-            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">${isHindi ? 'प्राप्तकर्ता खाता (Settled To)' : 'Paid / Payable To'}</td>
-            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:700; color:#1B243B; text-align:right;">${safeSettledTo}</td>
+            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">Waste Type & Quantity</td>
+            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:700; color:#1B6B4A; text-align:right;">${safeType} · ${safeQty}</td>
           </tr>
           <tr>
-            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">${isHindi ? 'भुगतान' : 'Payment'}</td>
-            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:700; color:${isPaid ? '#1B6B4A' : '#B77911'}; text-align:right;">${paymentSummaryText}</td>
+            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">Pickup Location</td>
+            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:700; color:#1B243B; text-align:right;">${safeLocation}</td>
           </tr>
-          <tr>
-            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">${isHindi ? 'तारीख / प्रकार' : 'Date / Mode'}</td>
-            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:700; color:#1B243B; text-align:right;">${safeDate} · ${payload.orderType === 'walk_in' ? (isHindi ? 'काउंटर' : 'Walk-in') : (isHindi ? 'ऑनलाइन' : 'Online')}</td>
-          </tr>
+          ${
+            safeSchedule
+              ? `<tr>
+            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; color:#5A6275;">Scheduled Pickup</td>
+            <td style="padding:10px 12px; border-top:1px solid #E4DDD0; font-size:12px; font-weight:700; color:#17378C; text-align:right;">${safeSchedule}</td>
+          </tr>`
+              : ''
+          }
         </table>
-
-        <table style="width:100%; border-collapse:collapse; margin-bottom:20px;">
-          <thead>
-            <tr style="border-bottom:2px solid #E4DDD0;">
-              <th style="padding:8px; text-align:left; font-size:12px; color:#5A6275;">${isHindi ? 'व्यंजन' : 'Dish'}</th>
-              <th style="padding:8px; text-align:center; font-size:12px; color:#5A6275;">${isHindi ? 'मात्रा' : 'Qty'}</th>
-              <th style="padding:8px; text-align:right; font-size:12px; color:#5A6275;">${isHindi ? 'राशि' : 'Amount'}</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rowsHtml}
-          </tbody>
-        </table>
-
         ${
-          showTrackButton
-            ? `
-        <div style="text-align:center; margin-top:20px; padding-top:16px; border-top:1px solid #E4DDD0;">
-          <a href="${safeTrackUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block; background:#17378C; color:#FFFFFF; text-decoration:none; font-weight:700; font-size:14px; padding:12px 28px; border-radius:999px;">
-            ${isHindi ? 'अपना ऑर्डर ट्रैक करें →' : 'Track Your Order →'}
+          safePortalUrl
+            ? `<div style="text-align:center; margin-top:20px;">
+          <a href="${safePortalUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block; background:#17378C; color:#FFFFFF; text-decoration:none; font-weight:700; font-size:14px; padding:11px 24px; border-radius:999px;">
+            Open MEALO Dashboard →
           </a>
-          <p style="margin:10px 0 0; font-size:11px; color:#5A6275; word-break:break-all;">
-            ${isHindi ? 'या यह लिंक खोलें:' : 'Or open this link:'} <a href="${safeTrackUrl}" style="color:#17378C;">${safeTrackUrl}</a>
-          </p>
-        </div>
-        `
+        </div>`
             : ''
         }
       </div>
     </div>
   `;
 
-  const textItems = payload.items
-    .map((item) => `- ${item.name} x ${item.quantity}: INR ${Math.round(item.unitPrice * item.quantity * 100) / 100}`)
-    .join('\n');
-
   const text = [
-    subject,
-    introText,
+    `MEALO Waste Management — ${params.title}`,
+    `Hi ${params.recipientName || 'Team Member'}, ${params.message}`,
     '',
-    `Token No: #${payload.orderNumber}`,
-    `Order ID: ${payload.orderId}`,
-    `Campus ID: ${payload.campusId || 'N/A'}`,
-    `Customer: ${payload.customerName}`,
-    `Paid / Payable To: ${payload.settledToLabel || 'MEALO Campus Canteen'}`,
-    `Payment: ${paymentSummaryText}`,
-    `Date: ${payload.orderDate}`,
-    '',
-    'Items:',
-    textItems,
-    '',
-    `Total Amount: INR ${payload.totalAmount}`,
-    showTrackButton && resolvedTrackUrl
-      ? `\n${isHindi ? 'अपना ऑर्डर ट्रैक करें' : 'Track your order'}: ${resolvedTrackUrl}`
-      : '',
+    `Request Code: ${params.requestCode}`,
+    `Canteen: ${params.canteenName}`,
+    `Waste Type & Quantity: ${params.wasteType} · ${params.quantityLabel}`,
+    `Pickup Location: ${params.pickupLocation}`,
+    params.scheduleLabel ? `Scheduled Pickup: ${params.scheduleLabel}` : '',
+    portalUrl ? `Dashboard: ${portalUrl}` : '',
   ]
     .filter(Boolean)
     .join('\n');
 
   await transporter.sendMail({
     from,
-    to: payload.to,
-    subject,
+    to: params.to,
+    subject: `MEALO Waste Management — ${params.title} (${params.requestCode})`,
     text,
     html,
   });
 
   return { sent: true };
 }
+
 

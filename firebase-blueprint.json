@@ -42,7 +42,7 @@
         "role": {
           "type": "string",
           "description": "Application access role.",
-          "enum": ["student", "staff", "admin"]
+          "enum": ["student", "staff", "admin", "waste_collector"]
         },
         "preferred_language": {
           "type": "string",
@@ -120,6 +120,25 @@
         "is_available": {
           "type": "boolean",
           "description": "Whether dish is currently in stock."
+        },
+        "out_of_stock": {
+          "type": "boolean",
+          "description": "Explicit Out of Stock toggle (true when unavailable, always inverse of is_available)."
+        },
+        "item_type": {
+          "type": "string",
+          "description": "Whether the item is Ready to Serve instantly or Made to Order with preparation time.",
+          "enum": ["ready_to_serve", "made_to_order"]
+        },
+        "prep_time_minutes": {
+          "type": "number",
+          "description": "Standard approximate preparation time in minutes (0 for Ready to Serve, 1–180 for Made to Order)."
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional short dish description displayed on cards and item details modal.",
+          "minLength": 0,
+          "maxLength": 300
         },
         "is_active": {
           "type": "boolean",
@@ -247,6 +266,14 @@
           "minLength": 1,
           "maxLength": 500
         },
+        "estimated_prep_minutes": {
+          "type": "number",
+          "description": "Overall estimated order preparation time in minutes (max prep time among Made to Order items, or 0 for Ready to Serve only)."
+        },
+        "has_made_to_order": {
+          "type": "boolean",
+          "description": "True when the order contains at least one Made to Order dish."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -337,6 +364,15 @@
         "unit_price": {
           "type": "number",
           "description": "Unit price in INR at time of order."
+        },
+        "item_type": {
+          "type": "string",
+          "description": "Snapshot menu section type at time of order.",
+          "enum": ["ready_to_serve", "made_to_order"]
+        },
+        "prep_time_minutes": {
+          "type": "number",
+          "description": "Snapshot approximate preparation time in minutes at time of order."
         }
       },
       "required": [

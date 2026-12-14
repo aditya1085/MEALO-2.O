@@ -23,7 +23,10 @@ import {
   listTodayWasteRecords,
   placeOrderAtomic,
   placeOrderPendingPayment,
+  subscribeMenuItems,
   subscribeStaffOrders,
+  syncMenuAvailabilityToServer,
+  syncSingleMenuAvailabilityToServer,
   toggleMenuAvailability,
   triggerOrderNotification,
 } from '../lib/firestoreApi';
@@ -102,7 +105,31 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
   }, [user, t]);
 
   useEffect(() => {
-    void loadMenu();
+    if (!user) return;
+    setIsMenuLoading(true);
+    const unsubscribe = subscribeMenuItems(
+      false,
+      (liveItems) => {
+        setMenuItems(liveItems);
+        setMenuError(null);
+        setIsMenuLoading(false);
+        if (liveItems.length > 0) {
+          void getIdToken().then((idToken) => {
+            if (idToken) {
+              void syncMenuAvailabilityToServer(idToken, liveItems);
+            }
+          });
+        }
+      },
+      () => {
+        setMenuError(t('errorGeneric'));
+        setIsMenuLoading(false);
+      }
+    );
+    return unsubscribe;
+  }, [user, getIdToken, t]);
+
+  useEffect(() => {
     void loadWaste();
     if (user) {
       void getIdToken().then((token) =>
@@ -111,7 +138,7 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
         })
       );
     }
-  }, [loadMenu, loadWaste, user, getIdToken]);
+  }, [loadWaste, user, getIdToken]);
 
   // Live Firestore listener for incoming kitchen orders.
   useEffect(() => {
@@ -187,8 +214,13 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
   }, [user, loadPendingOrders]);
 
   const orders = useMemo<OrderRecord[]>(() => {
+    const confirmedIds = new Set(firestoreOrders.map((o) => o.id));
     const confirmedNumbers = new Set(firestoreOrders.map((o) => o.order_number));
-    const uniquePending = pendingOrders.filter((o) => !confirmedNumbers.has(o.order_number));
+    const uniquePending = pendingOrders.filter(
+      (o) =>
+        !confirmedNumbers.has(o.order_number) &&
+        !(o.confirmed_order_id && confirmedIds.has(o.confirmed_order_id))
+    );
     return [...uniquePending, ...firestoreOrders];
   }, [firestoreOrders, pendingOrders]);
 
@@ -346,13 +378,32 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
     setTogglingItemId(item.id);
     setMenuError(null);
     try {
-      const nextAvailable = item.is_available !== 1;
+      const currentlyOut = Boolean(item.out_of_stock) || item.is_available === 0;
+      const nextAvailable = currentlyOut;
       await toggleMenuAvailability(item.id, nextAvailable);
       setMenuItems((prev) =>
         prev.map((existing) =>
-          existing.id === item.id ? { ...existing, is_available: nextAvailable ? 1 : 0 } : existing
+          existing.id === item.id
+            ? {
+                ...existing,
+                is_available: nextAvailable ? 1 : 0,
+                out_of_stock: !nextAvailable,
+              }
+            : existing
         )
       );
+      const idToken = await getIdToken();
+      if (idToken) {
+        void syncSingleMenuAvailabilityToServer(idToken, {
+          itemId: item.id,
+          nameEn: item.name_en,
+          nameHi: item.name_hi,
+          outOfStock: !nextAvailable,
+          isActive: item.is_active === 1,
+          itemType: item.item_type,
+          prepTimeMinutes: item.prep_time_minutes,
+        });
+      }
     } catch {
       setMenuError(t('errorGeneric'));
     } finally {
@@ -409,7 +460,7 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
       }
 
       const result = await placeOrderAtomic({
-        userId: user.uid,
+        userId: 'walk_in',
         customerName: customer.customerName || 'Walk-in',
         campusId: customer.campusId,
         notifyEmail: customer.notifyEmail,
@@ -429,17 +480,16 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
       }
 
       setSavedWalkInOrder(result.order);
-      void getIdToken().then(async (idToken) => {
+      if (customer.notifyEmail) {
+        const idToken = await getIdToken();
         const delivery = await triggerOrderNotification({
           idToken,
           order: result.order,
           event: 'received',
           language,
         });
-        if (delivery) {
-          setSavedWalkInDelivery(delivery);
-        }
-      });
+        setSavedWalkInDelivery(delivery);
+      }
       return true;
     } catch {
       setWalkInError(t('errorGeneric'));
@@ -515,7 +565,10 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
           highlightedIds={highlightedIds}
           pulsingNewIds={pulsingNewIds}
           busyOrderId={busyOrderId}
-          onRefresh={() => setOrdersRefreshKey((k) => k + 1)}
+          onRefresh={() => {
+            setOrdersRefreshKey((k) => k + 1);
+            void loadPendingOrders();
+          }}
           onConfirmPayment={(order) => void handleConfirmOrderPayment(order)}
           onAdvanceOrder={(orderId, currentStatus) => void handleAdvanceOrder(orderId, currentStatus)}
           onCancelOrder={(orderId) => void handleCancelOrder(orderId)}

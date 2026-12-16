@@ -1,8 +1,9 @@
-// Admin Gmail workspace for reading canteen inbox messages, replying to students/staff, and composing order or support emails with explicit confirmation dialogs.
+// Admin Gmail workspace consuming persistent AdminWorkspaceContext with mailbox controls and opt-in Automated Order Confirmation Emails.
 
 import {
   AlertCircle,
   CheckCircle2,
+  ExternalLink,
   FileText,
   Inbox,
   Loader2,
@@ -16,34 +17,32 @@ import {
   Search,
   Send,
   ShieldAlert,
+  Sparkles,
   Star,
   Trash2,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useAuth } from '../context/AuthContext';
+import { useMemo, useState } from 'react';
+import { useAdminWorkspace } from '../context/AdminWorkspaceContext';
 import { useLanguage } from '../context/LanguageContext';
 import type { AuthUser } from '../lib/api';
 import {
-  createGmailDraft,
+  buildOrderConfirmationEmailContent,
   extractEmailAddress,
-  getGmailMessageDetail,
-  getGmailProfile,
-  listGmailMessages,
-  sendGmailMessage,
-  setGmailMessageReadState,
-  trashGmailMessage,
   type GmailFolderId,
-  type GmailMessageDetail,
-  type GmailMessageSummary,
-  type GmailProfile,
 } from '../lib/googleGmail';
-import type { OrderRecord, SupportTicketRecord } from '../lib/types';
+import type {
+  MerchantSettlementAccount,
+  OrderRecord,
+  SupportTicketRecord,
+} from '../lib/types';
+import { getWorkspaceAuthErrorDetails, isInsideIframe } from '../lib/workspaceClient';
 
 interface AdminGmailTabProps {
   users: AuthUser[];
   orders: OrderRecord[];
   tickets: SupportTicketRecord[];
+  merchant: MerchantSettlementAccount | null;
 }
 
 type PendingGmailAction =
@@ -53,6 +52,7 @@ type PendingGmailAction =
       cc: string;
       subject: string;
       body: string;
+      htmlBody?: string;
       threadId?: string;
       inReplyTo?: string;
     }
@@ -76,6 +76,9 @@ type PendingGmailAction =
       messageId: string;
       subject: string;
       markAsRead: boolean;
+    }
+  | {
+      kind: 'enable_auto_email';
     };
 
 const EMAIL_BASIC_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -118,30 +121,48 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
-  const { hasWorkspaceToken, authorizeGoogleWorkspace, clearGoogleAccessToken } = useAuth();
+export function AdminGmailTab({ users, orders, tickets, merchant }: AdminGmailTabProps) {
+  const {
+    hasWorkspaceToken,
+    isConnectingWorkspace,
+    workspaceSettings,
+    emailConfigured,
+    emailDispatches,
+    resumeWorkspaceSession,
+    disconnectWorkspace,
+    gmailProfile,
+    gmailFolder,
+    gmailSearchInput,
+    setGmailSearchInput,
+    gmailAppliedSearch,
+    setGmailAppliedSearch,
+    gmailMessages,
+    gmailNextPageToken,
+    isLoadingMailbox,
+    isLoadingMoreMailbox,
+    selectedMessageId,
+    selectedDetail,
+    isLoadingDetail,
+    gmailAutoSentCount,
+    gmailAutoError,
+    loadMailbox,
+    loadMoreMessages,
+    selectGmailMessage,
+    changeGmailFolder,
+    sendGmailAction,
+    createDraftAction,
+    trashGmailAction,
+    toggleGmailReadAction,
+    setGmailAutoOrderEmailEnabled,
+  } = useAdminWorkspace();
   const { language, t } = useLanguage();
-
-  const [isConnecting, setIsConnecting] = useState(false);
-  const [profile, setProfile] = useState<GmailProfile | null>(null);
-  const [folder, setFolder] = useState<GmailFolderId>('INBOX');
-  const [searchInput, setSearchInput] = useState('');
-  const [appliedSearch, setAppliedSearch] = useState('');
-
-  const [messages, setMessages] = useState<GmailMessageSummary[]>([]);
-  const [nextPageToken, setNextPageToken] = useState<string | null>(null);
-  const [isLoadingList, setIsLoadingList] = useState(false);
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
-
-  const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
-  const [selectedDetail, setSelectedDetail] = useState<GmailMessageDetail | null>(null);
-  const [isLoadingDetail, setIsLoadingDetail] = useState(false);
 
   const [showCompose, setShowCompose] = useState(false);
   const [composeTo, setComposeTo] = useState('');
   const [composeCc, setComposeCc] = useState('');
   const [composeSubject, setComposeSubject] = useState('');
   const [composeBody, setComposeBody] = useState('');
+  const [composeHtmlBody, setComposeHtmlBody] = useState<string | undefined>(undefined);
   const [replyThreadId, setReplyThreadId] = useState<string | undefined>(undefined);
   const [replyInReplyTo, setReplyInReplyTo] = useState<string | undefined>(undefined);
 
@@ -149,7 +170,11 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
   const [isExecutingAction, setIsExecutingAction] = useState(false);
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [suggestNewTab, setSuggestNewTab] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  const isAutoOrderEmailOn = Boolean(workspaceSettings?.gmailAutoOrderEmail);
+  const insideIframe = isInsideIframe();
 
   const userEmailById = useMemo(() => {
     const map = new Map<string, string>();
@@ -183,160 +208,52 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
       .slice(0, 20);
   }, [tickets, userEmailById]);
 
-  const runWithGoogleToken = useCallback(
-    async <T,>(operation: (token: string) => Promise<T>): Promise<T> => {
-      const token = await authorizeGoogleWorkspace(false);
-      try {
-        return await operation(token);
-      } catch (err) {
-        if (err instanceof Error && err.message === 'google_token_expired') {
-          clearGoogleAccessToken();
-          const refreshed = await authorizeGoogleWorkspace(true);
-          return await operation(refreshed);
-        }
-        throw err;
-      }
-    },
-    [authorizeGoogleWorkspace, clearGoogleAccessToken]
-  );
+  const totalGmailConfirmationsSent = useMemo(() => {
+    const serverGmailCount = emailDispatches.filter(
+      (d) => d.event === 'received' && d.channel === 'gmail'
+    ).length;
+    return Math.max(serverGmailCount, gmailAutoSentCount);
+  }, [emailDispatches, gmailAutoSentCount]);
 
-  const loadMailbox = useCallback(
-    async (targetFolder: GmailFolderId, targetQuery: string) => {
-      setIsLoadingList(true);
-      setErrorMessage(null);
-      try {
-        const result = await runWithGoogleToken(async (token) => {
-          const [prof, list] = await Promise.all([
-            profile ? Promise.resolve(profile) : getGmailProfile(token),
-            listGmailMessages(token, {
-              folder: targetFolder,
-              query: targetQuery,
-              maxResults: 20,
-            }),
-          ]);
-          return { prof, list };
-        });
-        setProfile(result.prof);
-        setMessages(result.list.messages);
-        setNextPageToken(result.list.nextPageToken);
-      } catch (err) {
-        if (err instanceof Error && err.message === 'google_permission_denied') {
-          setErrorMessage(t('gmailPermissionError'));
-        } else {
-          setErrorMessage(t('gmailAuthError'));
-        }
-      } finally {
-        setIsLoadingList(false);
-      }
-    },
-    [profile, runWithGoogleToken, t]
-  );
+  async function handleConnectGmail(forceRefresh = false) {
+    setErrorMessage(null);
+    setSuggestNewTab(false);
+    setSuccessMessage(null);
+    try {
+      await resumeWorkspaceSession(forceRefresh);
+    } catch (err) {
+      const { key, suggestNewTab: showTabHint } = getWorkspaceAuthErrorDetails(err, 'gmail');
+      setErrorMessage(t(key));
+      setSuggestNewTab(showTabHint && insideIframe);
+    }
+  }
 
-  const loadMoreMessages = useCallback(async () => {
-    if (!nextPageToken || isLoadingMore) return;
-    setIsLoadingMore(true);
+  async function handleDisconnect() {
+    setShowCompose(false);
+    setPendingAction(null);
+    setErrorMessage(null);
+    setSuggestNewTab(false);
+    setSuccessMessage(null);
+    await disconnectWorkspace();
+  }
+
+  function handleChangeFolder(nextFolder: GmailFolderId) {
+    setErrorMessage(null);
+    changeGmailFolder(nextFolder);
+  }
+
+  async function handleSelectMessage(messageId: string) {
+    setShowCompose(false);
     setErrorMessage(null);
     try {
-      const page = await runWithGoogleToken((token) =>
-        listGmailMessages(token, {
-          folder,
-          query: appliedSearch,
-          maxResults: 20,
-          pageToken: nextPageToken,
-        })
-      );
-      setMessages((prev) => {
-        const seen = new Set(prev.map((m) => m.id));
-        const added = page.messages.filter((m) => !seen.has(m.id));
-        return [...prev, ...added];
-      });
-      setNextPageToken(page.nextPageToken);
+      await selectGmailMessage(messageId);
     } catch (err) {
       if (err instanceof Error && err.message === 'google_permission_denied') {
         setErrorMessage(t('gmailPermissionError'));
       } else {
         setErrorMessage(t('errorGeneric'));
       }
-    } finally {
-      setIsLoadingMore(false);
     }
-  }, [appliedSearch, folder, isLoadingMore, nextPageToken, runWithGoogleToken, t]);
-
-  const handleSelectMessage = useCallback(
-    async (messageId: string) => {
-      setSelectedMessageId(messageId);
-      setShowCompose(false);
-      setIsLoadingDetail(true);
-      setErrorMessage(null);
-      try {
-        const detail = await runWithGoogleToken((token) =>
-          getGmailMessageDetail(token, messageId)
-        );
-        setSelectedDetail(detail);
-      } catch (err) {
-        if (err instanceof Error && err.message === 'google_permission_denied') {
-          setErrorMessage(t('gmailPermissionError'));
-        } else {
-          setErrorMessage(t('errorGeneric'));
-        }
-        setSelectedDetail(null);
-      } finally {
-        setIsLoadingDetail(false);
-      }
-    },
-    [runWithGoogleToken, t]
-  );
-
-  useEffect(() => {
-    if (hasWorkspaceToken && !profile && !isLoadingList) {
-      void loadMailbox(folder, appliedSearch);
-    }
-  }, [hasWorkspaceToken]);
-
-  async function handleConnectGmail(forceRefresh = false) {
-    setIsConnecting(true);
-    setErrorMessage(null);
-    setSuccessMessage(null);
-    try {
-      const token = await authorizeGoogleWorkspace(forceRefresh);
-      const [prof, list] = await Promise.all([
-        getGmailProfile(token),
-        listGmailMessages(token, { folder, query: appliedSearch, maxResults: 20 }),
-      ]);
-      setProfile(prof);
-      setMessages(list.messages);
-      setNextPageToken(list.nextPageToken);
-    } catch (err) {
-      clearGoogleAccessToken();
-      setProfile(null);
-      if (err instanceof Error && err.message === 'google_permission_denied') {
-        setErrorMessage(t('gmailPermissionError'));
-      } else {
-        setErrorMessage(t('gmailAuthError'));
-      }
-    } finally {
-      setIsConnecting(false);
-    }
-  }
-
-  function handleDisconnect() {
-    clearGoogleAccessToken();
-    setProfile(null);
-    setMessages([]);
-    setNextPageToken(null);
-    setSelectedMessageId(null);
-    setSelectedDetail(null);
-    setShowCompose(false);
-    setPendingAction(null);
-    setErrorMessage(null);
-    setSuccessMessage(null);
-  }
-
-  function handleChangeFolder(nextFolder: GmailFolderId) {
-    setFolder(nextFolder);
-    setSelectedMessageId(null);
-    setSelectedDetail(null);
-    void loadMailbox(nextFolder, appliedSearch);
   }
 
   function openNewCompose() {
@@ -346,6 +263,7 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
     setComposeCc('');
     setComposeSubject('');
     setComposeBody('');
+    setComposeHtmlBody(undefined);
     setShowCompose(true);
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -360,7 +278,10 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
     setComposeTo(replyTarget);
     setComposeCc('');
     setComposeSubject(`Re: ${subjectBase}`);
-    setComposeBody(`\n\n--- ${t('gmailOriginalMessageLabel')} ---\n${selectedDetail.from}:\n${selectedDetail.bodyText.slice(0, 600)}`);
+    setComposeHtmlBody(undefined);
+    setComposeBody(
+      `\n\n--- ${t('gmailOriginalMessageLabel')} ---\n${selectedDetail.from}:\n${selectedDetail.bodyText.slice(0, 600)}`
+    );
     setShowCompose(true);
     setErrorMessage(null);
   }
@@ -372,32 +293,15 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
     setReplyThreadId(undefined);
     setReplyInReplyTo(undefined);
     setComposeTo(email);
-    setComposeSubject(`MEALO Canteen Order #${order.order_number} Update`);
-    const itemLines =
-      order.items.length > 0
-        ? order.items
-            .map(
-              (item) =>
-                `- ${language === 'hi' ? item.name_hi : item.name_en} x ${item.quantity} (₹${item.unit_price * item.quantity})`
-            )
-            .join('\n')
-        : `- ${order.items_summary || 'Order items'}`;
-
-    setComposeBody(
-      [
-        `Hello ${order.customer_name},`,
-        '',
-        `Here is an update on your MEALO College Canteen order #${order.order_number}:`,
-        '',
-        itemLines,
-        '',
-        `Total Amount: ₹${order.total_amount}`,
-        `Payment Status: ${order.payment_status.toUpperCase()}${order.payment_ref ? ` (Ref: ${order.payment_ref})` : ''}`,
-        `Order Status: ${order.status.replace('_', ' ').toUpperCase()}`,
-        '',
-        'Thank you for ordering from MEALO Campus Canteen.',
-      ].join('\n')
-    );
+    const content = buildOrderConfirmationEmailContent({
+      order,
+      merchant,
+      recipientEmail: email,
+      language,
+    });
+    setComposeSubject(content.subject);
+    setComposeBody(content.body);
+    setComposeHtmlBody(content.htmlBody);
   }
 
   function applyTicketTemplate(ticketId: string) {
@@ -407,6 +311,7 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
     setReplyThreadId(undefined);
     setReplyInReplyTo(undefined);
     setComposeTo(email);
+    setComposeHtmlBody(undefined);
     setComposeSubject(`MEALO Help Desk [#${ticket.ticket_number}]: ${ticket.subject}`);
     setComposeBody(
       [
@@ -450,9 +355,25 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
       cc: trimmedCc,
       subject: trimmedSubject,
       body: trimmedBody,
+      htmlBody: kind === 'send' ? composeHtmlBody : undefined,
       threadId: replyThreadId,
       inReplyTo: replyInReplyTo,
     });
+  }
+
+  async function handleToggleAutoOrderEmail() {
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    if (isAutoOrderEmailOn) {
+      try {
+        await setGmailAutoOrderEmailEnabled(false);
+        setSuccessMessage(t('gmailAutoOrderDisabledNotice'));
+      } catch {
+        setErrorMessage(t('errorGeneric'));
+      }
+      return;
+    }
+    setPendingAction({ kind: 'enable_auto_email' });
   }
 
   async function handleConfirmPendingAction() {
@@ -463,73 +384,45 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
 
     try {
       if (pendingAction.kind === 'send') {
-        await runWithGoogleToken((token) =>
-          sendGmailMessage(token, {
-            to: pendingAction.to,
-            cc: pendingAction.cc || undefined,
-            subject: pendingAction.subject,
-            body: pendingAction.body,
-            threadId: pendingAction.threadId,
-            inReplyTo: pendingAction.inReplyTo,
-          })
-        );
+        await sendGmailAction({
+          to: pendingAction.to,
+          cc: pendingAction.cc || undefined,
+          subject: pendingAction.subject,
+          body: pendingAction.body,
+          htmlBody: pendingAction.htmlBody,
+          threadId: pendingAction.threadId,
+          inReplyTo: pendingAction.inReplyTo,
+        });
         setShowCompose(false);
         setComposeTo('');
         setComposeCc('');
         setComposeSubject('');
         setComposeBody('');
+        setComposeHtmlBody(undefined);
         setReplyThreadId(undefined);
         setReplyInReplyTo(undefined);
         setSuccessMessage(`${t('gmailSentSuccessNotice')} (${pendingAction.to})`);
-        void loadMailbox(folder, appliedSearch);
       } else if (pendingAction.kind === 'draft') {
-        await runWithGoogleToken((token) =>
-          createGmailDraft(token, {
-            to: pendingAction.to,
-            cc: pendingAction.cc || undefined,
-            subject: pendingAction.subject,
-            body: pendingAction.body,
-            threadId: pendingAction.threadId,
-            inReplyTo: pendingAction.inReplyTo,
-          })
-        );
+        await createDraftAction({
+          to: pendingAction.to,
+          cc: pendingAction.cc || undefined,
+          subject: pendingAction.subject,
+          body: pendingAction.body,
+          threadId: pendingAction.threadId,
+          inReplyTo: pendingAction.inReplyTo,
+        });
         setSuccessMessage(t('gmailDraftSavedNotice'));
-        if (folder === 'DRAFT') {
-          void loadMailbox(folder, appliedSearch);
-        }
       } else if (pendingAction.kind === 'trash') {
-        await runWithGoogleToken((token) => trashGmailMessage(token, pendingAction.messageId));
-        setMessages((prev) => prev.filter((m) => m.id !== pendingAction.messageId));
-        if (selectedMessageId === pendingAction.messageId) {
-          setSelectedMessageId(null);
-          setSelectedDetail(null);
-        }
+        await trashGmailAction(pendingAction.messageId);
         setSuccessMessage(t('gmailTrashedNotice'));
       } else if (pendingAction.kind === 'toggle_read') {
-        await runWithGoogleToken((token) =>
-          setGmailMessageReadState(token, pendingAction.messageId, pendingAction.markAsRead)
-        );
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === pendingAction.messageId
-              ? {
-                  ...m,
-                  isUnread: !pendingAction.markAsRead,
-                  labelIds: pendingAction.markAsRead
-                    ? m.labelIds.filter((l) => l !== 'UNREAD')
-                    : Array.from(new Set([...m.labelIds, 'UNREAD'])),
-                }
-              : m
-          )
-        );
-        setSelectedDetail((prev) =>
-          prev && prev.id === pendingAction.messageId
-            ? { ...prev, isUnread: !pendingAction.markAsRead }
-            : prev
-        );
+        await toggleGmailReadAction(pendingAction.messageId, pendingAction.markAsRead);
         setSuccessMessage(
           pendingAction.markAsRead ? t('gmailMarkedReadNotice') : t('gmailMarkedUnreadNotice')
         );
+      } else if (pendingAction.kind === 'enable_auto_email') {
+        await setGmailAutoOrderEmailEnabled(true);
+        setSuccessMessage(t('gmailAutoOrderEnabledNotice'));
       }
 
       setPendingAction(null);
@@ -555,7 +448,7 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
     { id: 'ALL', label: t('gmailFolderAll'), icon: MailOpen },
   ];
 
-  const isConnected = hasWorkspaceToken && Boolean(profile);
+  const isConnected = hasWorkspaceToken && Boolean(gmailProfile);
 
   return (
     <div className="space-y-6">
@@ -571,27 +464,27 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
 
         {hasWorkspaceToken && (
           <div className="flex flex-wrap items-center gap-2">
-            {profile?.emailAddress && (
+            {gmailProfile?.emailAddress && (
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-[#E8F5EE] text-[#1B6B4A] border border-[#BFE2CE]">
                 <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                {profile.emailAddress}
+                {gmailProfile.emailAddress}
               </span>
             )}
             <button
               type="button"
               onClick={() => void handleConnectGmail(true)}
-              disabled={isConnecting}
+              disabled={isConnectingWorkspace}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold bg-white border border-[#E4DDD0] text-[#17378C] hover:bg-[#F7F3EA] transition-colors cursor-pointer disabled:opacity-50"
             >
               <RefreshCw
-                className={`w-3.5 h-3.5 ${isConnecting ? 'animate-spin' : ''}`}
+                className={`w-3.5 h-3.5 ${isConnectingWorkspace ? 'animate-spin' : ''}`}
                 aria-hidden="true"
               />
               {t('gmailReconnectButton')}
             </button>
             <button
               type="button"
-              onClick={handleDisconnect}
+              onClick={() => void handleDisconnect()}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold bg-white border border-[#E4DDD0] text-[#5A6275] hover:text-[#C03B2B] hover:border-[#EFC5C0] transition-colors cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
@@ -602,23 +495,43 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
       </div>
 
       {/* Feedback Banners */}
-      {errorMessage && (
+      {(errorMessage || gmailAutoError) && (
         <div
           role="alert"
           className="flex items-start justify-between gap-3 rounded-2xl bg-[#FDF2F0] border border-[#F2C6C0] px-4 py-3 text-sm text-[#9B2C20]"
         >
           <div className="flex items-start gap-2.5">
             <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
-            <span>{errorMessage}</span>
+            <div className="space-y-2">
+              <span>{errorMessage || gmailAutoError}</span>
+              {suggestNewTab && (
+                <div>
+                  <a
+                    href={typeof window !== 'undefined' ? window.location.href : '#'}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-white border border-[#EFC5C0] px-3 py-1.5 text-xs font-semibold text-[#17378C] hover:bg-[#FAF7F0] transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t('workspaceOpenNewTabBtn')}</span>
+                  </a>
+                </div>
+              )}
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setErrorMessage(null)}
-            className="text-[#9B2C20]/70 hover:text-[#9B2C20] cursor-pointer"
-            aria-label="Dismiss error"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {errorMessage && (
+            <button
+              type="button"
+              onClick={() => {
+                setErrorMessage(null);
+                setSuggestNewTab(false);
+              }}
+              className="text-[#9B2C20]/70 hover:text-[#9B2C20] cursor-pointer"
+              aria-label="Dismiss error"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
       )}
 
@@ -643,7 +556,7 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
       )}
 
       {/* Not Connected Gate */}
-      {!hasWorkspaceToken || (!isConnected && !isLoadingList) ? (
+      {!hasWorkspaceToken || (!isConnected && !isLoadingMailbox) ? (
         <div className="bg-white border border-[#E4DDD0] rounded-3xl p-8 max-w-2xl">
           <div className="w-12 h-12 rounded-2xl bg-[#FDF2F0] text-[#C03B2B] flex items-center justify-center mb-4">
             <Mail className="w-6 h-6" aria-hidden="true" />
@@ -651,14 +564,14 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
           <h2 className="text-xl font-bold text-[#17378C]">{t('gmailConnectTitle')}</h2>
           <p className="text-sm text-[#5A6275] mt-2 leading-relaxed">{t('gmailConnectDesc')}</p>
 
-          <div className="mt-6">
+          <div className="mt-6 flex flex-wrap items-center gap-3">
             <button
               type="button"
               onClick={() => void handleConnectGmail(hasWorkspaceToken)}
-              disabled={isConnecting}
+              disabled={isConnectingWorkspace}
               className="inline-flex items-center gap-3 bg-white hover:bg-[#F8F9FA] active:bg-[#F1F3F4] text-[#1F1F1F] border border-[#747775] rounded-full px-5 h-11 text-sm font-medium shadow-xs transition-colors cursor-pointer disabled:opacity-60"
             >
-              {isConnecting ? (
+              {isConnectingWorkspace ? (
                 <Loader2 className="w-4 h-4 animate-spin text-[#17378C]" aria-hidden="true" />
               ) : (
                 <svg className="w-5 h-5 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
@@ -680,12 +593,78 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
                   />
                 </svg>
               )}
-              <span>{isConnecting ? t('gmailConnecting') : t('gmailConnectButton')}</span>
+              <span>{isConnectingWorkspace ? t('gmailConnecting') : t('gmailConnectButton')}</span>
             </button>
+            {insideIframe && (
+              <a
+                href={typeof window !== 'undefined' ? window.location.href : '#'}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#17378C] hover:underline px-2 py-1"
+              >
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('workspaceOpenNewTabBtn')}</span>
+              </a>
+            )}
           </div>
         </div>
       ) : (
         <div className="space-y-4">
+          {/* Auto-Send Order Confirmation Emails Panel */}
+          <div
+            className={`rounded-3xl border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+              isAutoOrderEmailOn
+                ? 'bg-[#EEF8F2] border-[#BFE2CE]'
+                : 'bg-white border-[#E4DDD0]'
+            }`}
+          >
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Sparkles
+                  className={`w-4 h-4 ${isAutoOrderEmailOn ? 'text-[#1B6B4A]' : 'text-[#17378C]'}`}
+                  aria-hidden="true"
+                />
+                <span className="text-sm font-bold text-[#17378C]">
+                  {t('gmailAutoOrderTitle')}
+                </span>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                    isAutoOrderEmailOn
+                      ? 'bg-[#1B6B4A] text-white'
+                      : 'bg-[#E4DDD0] text-[#454D5E]'
+                  }`}
+                >
+                  {isAutoOrderEmailOn ? t('toggleOn') : t('toggleOff')}
+                </span>
+                {emailConfigured && (
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#EEF3FF] text-[#17378C]">
+                    {t('gmailServerSmtpActiveBadge')}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-[#454D5E] leading-relaxed max-w-2xl">
+                {t('gmailAutoOrderDesc')}
+              </p>
+              {totalGmailConfirmationsSent > 0 && (
+                <p className="text-[11px] font-semibold text-[#1B6B4A] tabular-nums">
+                  {t('gmailAutoSentCountLabel')}: {totalGmailConfirmationsSent}
+                </p>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleToggleAutoOrderEmail()}
+              className={`shrink-0 px-4 py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                isAutoOrderEmailOn
+                  ? 'bg-white border border-[#BFE2CE] text-[#9B2C20] hover:bg-[#FDF2F0]'
+                  : 'bg-[#1B6B4A] hover:bg-[#15563B] text-white'
+              }`}
+            >
+              {isAutoOrderEmailOn ? t('gmailDisableAutoOrderBtn') : t('gmailEnableAutoOrderBtn')}
+            </button>
+          </div>
+
           {/* Toolbar: Compose + Folders + Search */}
           <div className="bg-white border border-[#E4DDD0] rounded-3xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
@@ -701,7 +680,7 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
               <div className="flex flex-wrap items-center gap-1.5">
                 {folders.map((entry) => {
                   const Icon = entry.icon;
-                  const active = folder === entry.id;
+                  const active = gmailFolder === entry.id;
                   return (
                     <button
                       key={entry.id}
@@ -725,9 +704,9 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  const nextQ = searchInput.trim();
-                  setAppliedSearch(nextQ);
-                  void loadMailbox(folder, nextQ);
+                  const nextQ = gmailSearchInput.trim();
+                  setGmailAppliedSearch(nextQ);
+                  void loadMailbox(gmailFolder, nextQ);
                 }}
                 className="relative flex-1 lg:w-64"
               >
@@ -737,22 +716,22 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
                 />
                 <input
                   type="search"
-                  value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
+                  value={gmailSearchInput}
+                  onChange={(e) => setGmailSearchInput(e.target.value)}
                   placeholder={t('gmailSearchPlaceholder')}
                   className="w-full rounded-xl border border-[#DDD4C5] bg-[#FFFDF9] pl-9 pr-3 py-2 text-xs text-[#1F2421] focus:outline-none focus:ring-2 focus:ring-[#17378C]/20 focus:border-[#17378C]"
                 />
               </form>
               <button
                 type="button"
-                onClick={() => void loadMailbox(folder, appliedSearch)}
-                disabled={isLoadingList}
+                onClick={() => void loadMailbox(gmailFolder, gmailAppliedSearch)}
+                disabled={isLoadingMailbox}
                 className="inline-flex items-center justify-center p-2.5 rounded-xl border border-[#DDD4C5] bg-white text-[#17378C] hover:bg-[#F7F3EA] transition-colors cursor-pointer disabled:opacity-50"
                 title={t('gmailRefreshButton')}
                 aria-label={t('gmailRefreshButton')}
               >
                 <RefreshCw
-                  className={`w-4 h-4 ${isLoadingList ? 'animate-spin' : ''}`}
+                  className={`w-4 h-4 ${isLoadingMailbox ? 'animate-spin' : ''}`}
                   aria-hidden="true"
                 />
               </button>
@@ -765,14 +744,14 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
             <div className="xl:col-span-5 bg-white border border-[#E4DDD0] rounded-3xl overflow-hidden">
               <div className="px-4 py-3 border-b border-[#EFE9DE] flex items-center justify-between text-xs text-[#5A6275]">
                 <span className="font-semibold text-[#17378C]">
-                  {folders.find((f) => f.id === folder)?.label}
+                  {folders.find((f) => f.id === gmailFolder)?.label}
                 </span>
                 <span className="tabular-nums">
-                  {messages.length} {t('gmailMessagesCountSuffix')}
+                  {gmailMessages.length} {t('gmailMessagesCountSuffix')}
                 </span>
               </div>
 
-              {isLoadingList ? (
+              {isLoadingMailbox ? (
                 <div className="p-5 space-y-3">
                   {[0, 1, 2, 3, 4].map((idx) => (
                     <div
@@ -788,14 +767,14 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
                     </div>
                   ))}
                 </div>
-              ) : messages.length === 0 ? (
+              ) : gmailMessages.length === 0 ? (
                 <div className="p-10 text-center space-y-2">
                   <Inbox className="w-8 h-8 text-[#5A6275]/50 mx-auto" aria-hidden="true" />
                   <p className="text-sm text-[#5A6275]">{t('gmailEmptyFolder')}</p>
                 </div>
               ) : (
                 <div className="divide-y divide-[#F0EAE0] max-h-[640px] overflow-y-auto">
-                  {messages.map((msg) => {
+                  {gmailMessages.map((msg) => {
                     const isSelected = selectedMessageId === msg.id && !showCompose;
                     return (
                       <button
@@ -825,7 +804,9 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
                                   : 'font-medium text-[#454D5E]'
                               }`}
                             >
-                              {formatSenderShort(folder === 'SENT' ? msg.to || msg.from : msg.from)}
+                              {formatSenderShort(
+                                gmailFolder === 'SENT' ? msg.to || msg.from : msg.from
+                              )}
                             </span>
                           </div>
                           <span className="text-[11px] text-[#5A6275] shrink-0 tabular-nums">
@@ -848,15 +829,15 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
                     );
                   })}
 
-                  {nextPageToken && (
+                  {gmailNextPageToken && (
                     <div className="p-3 text-center bg-[#FAF7F0]">
                       <button
                         type="button"
                         onClick={() => void loadMoreMessages()}
-                        disabled={isLoadingMore}
+                        disabled={isLoadingMoreMailbox}
                         className="inline-flex items-center gap-2 text-xs font-semibold text-[#17378C] hover:underline cursor-pointer disabled:opacity-50"
                       >
-                        {isLoadingMore && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        {isLoadingMoreMailbox && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                         {t('gmailLoadMoreButton')}
                       </button>
                     </div>
@@ -892,7 +873,10 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
                       <select
                         defaultValue=""
                         onChange={(e) => {
-                          if (e.target.value) setComposeTo(e.target.value);
+                          if (e.target.value) {
+                            setComposeHtmlBody(undefined);
+                            setComposeTo(e.target.value);
+                          }
                         }}
                         className="w-full rounded-xl border border-[#DDD4C5] bg-white px-2.5 py-1.5 text-xs text-[#1F2421]"
                       >
@@ -999,7 +983,10 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
                       <textarea
                         rows={10}
                         value={composeBody}
-                        onChange={(e) => setComposeBody(e.target.value)}
+                        onChange={(e) => {
+                          setComposeBody(e.target.value);
+                          setComposeHtmlBody(undefined);
+                        }}
                         placeholder={t('gmailMessageBodyPlaceholder')}
                         className="w-full rounded-xl border border-[#DDD4C5] bg-[#FFFDF9] px-3.5 py-2.5 text-sm text-[#1F2421] leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#17378C]/20 focus:border-[#17378C]"
                       />
@@ -1185,7 +1172,9 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
                       ? t('gmailConfirmDraftTitle')
                       : pendingAction.kind === 'trash'
                         ? t('gmailConfirmTrashTitle')
-                        : t('gmailConfirmReadTitle')}
+                        : pendingAction.kind === 'enable_auto_email'
+                          ? t('gmailConfirmAutoOrderTitle')
+                          : t('gmailConfirmReadTitle')}
                 </h2>
               </div>
               <button
@@ -1205,70 +1194,77 @@ export function AdminGmailTab({ users, orders, tickets }: AdminGmailTabProps) {
                   ? t('gmailConfirmDraftBody')
                   : pendingAction.kind === 'trash'
                     ? t('gmailConfirmTrashBody')
-                    : pendingAction.markAsRead
-                      ? t('gmailConfirmMarkReadBody')
-                      : t('gmailConfirmMarkUnreadBody')}
+                    : pendingAction.kind === 'enable_auto_email'
+                      ? t('gmailConfirmAutoOrderBody')
+                      : pendingAction.markAsRead
+                        ? t('gmailConfirmMarkReadBody')
+                        : t('gmailConfirmMarkUnreadBody')}
             </p>
 
-            <dl className="rounded-2xl bg-[#FAF7F0] border border-[#EAE3D7] p-3.5 text-xs space-y-2">
-              {(pendingAction.kind === 'send' || pendingAction.kind === 'draft') && (
-                <>
-                  {pendingAction.to && (
+            {(pendingAction.kind === 'send' ||
+              pendingAction.kind === 'draft' ||
+              pendingAction.kind === 'trash' ||
+              pendingAction.kind === 'toggle_read') && (
+              <dl className="rounded-2xl bg-[#FAF7F0] border border-[#EAE3D7] p-3.5 text-xs space-y-2">
+                {(pendingAction.kind === 'send' || pendingAction.kind === 'draft') && (
+                  <>
+                    {pendingAction.to && (
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-[#5A6275]">{t('gmailToLabel')}</dt>
+                        <dd className="font-semibold text-[#1F2421] text-right truncate">
+                          {pendingAction.to}
+                        </dd>
+                      </div>
+                    )}
+                    {pendingAction.cc && (
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-[#5A6275]">{t('gmailCcLabel')}</dt>
+                        <dd className="font-semibold text-[#1F2421] text-right truncate">
+                          {pendingAction.cc}
+                        </dd>
+                      </div>
+                    )}
                     <div className="flex justify-between gap-3">
-                      <dt className="text-[#5A6275]">{t('gmailToLabel')}</dt>
-                      <dd className="font-semibold text-[#1F2421] text-right truncate">
-                        {pendingAction.to}
+                      <dt className="text-[#5A6275]">{t('gmailSubjectLabel')}</dt>
+                      <dd className="font-semibold text-[#17378C] text-right truncate">
+                        {pendingAction.subject}
                       </dd>
                     </div>
-                  )}
-                  {pendingAction.cc && (
+                    <div className="pt-1 border-t border-[#EAE3D7]">
+                      <p className="text-[#454D5E] line-clamp-3 whitespace-pre-wrap">
+                        {pendingAction.body}
+                      </p>
+                    </div>
+                  </>
+                )}
+
+                {pendingAction.kind === 'trash' && (
+                  <>
                     <div className="flex justify-between gap-3">
-                      <dt className="text-[#5A6275]">{t('gmailCcLabel')}</dt>
+                      <dt className="text-[#5A6275]">{t('gmailFromLabel')}</dt>
                       <dd className="font-semibold text-[#1F2421] text-right truncate">
-                        {pendingAction.cc}
+                        {pendingAction.from}
                       </dd>
                     </div>
-                  )}
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-[#5A6275]">{t('gmailSubjectLabel')}</dt>
+                      <dd className="font-semibold text-[#9B2C20] text-right truncate">
+                        {pendingAction.subject}
+                      </dd>
+                    </div>
+                  </>
+                )}
+
+                {pendingAction.kind === 'toggle_read' && (
                   <div className="flex justify-between gap-3">
                     <dt className="text-[#5A6275]">{t('gmailSubjectLabel')}</dt>
                     <dd className="font-semibold text-[#17378C] text-right truncate">
                       {pendingAction.subject}
                     </dd>
                   </div>
-                  <div className="pt-1 border-t border-[#EAE3D7]">
-                    <p className="text-[#454D5E] line-clamp-3 whitespace-pre-wrap">
-                      {pendingAction.body}
-                    </p>
-                  </div>
-                </>
-              )}
-
-              {pendingAction.kind === 'trash' && (
-                <>
-                  <div className="flex justify-between gap-3">
-                    <dt className="text-[#5A6275]">{t('gmailFromLabel')}</dt>
-                    <dd className="font-semibold text-[#1F2421] text-right truncate">
-                      {pendingAction.from}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-3">
-                    <dt className="text-[#5A6275]">{t('gmailSubjectLabel')}</dt>
-                    <dd className="font-semibold text-[#9B2C20] text-right truncate">
-                      {pendingAction.subject}
-                    </dd>
-                  </div>
-                </>
-              )}
-
-              {pendingAction.kind === 'toggle_read' && (
-                <div className="flex justify-between gap-3">
-                  <dt className="text-[#5A6275]">{t('gmailSubjectLabel')}</dt>
-                  <dd className="font-semibold text-[#17378C] text-right truncate">
-                    {pendingAction.subject}
-                  </dd>
-                </div>
-              )}
-            </dl>
+                )}
+              </dl>
+            )}
 
             <div className="flex items-center justify-end gap-2.5 pt-1">
               <button

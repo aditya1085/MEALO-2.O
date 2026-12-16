@@ -3,8 +3,8 @@
 import {
   createUserWithEmailAndPassword,
   GoogleAuthProvider,
+  linkWithPopup,
   onAuthStateChanged,
-  reauthenticateWithPopup,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
@@ -24,7 +24,13 @@ import {
 } from 'react';
 import type { Language } from '../i18n';
 import type { AuthUser } from '../lib/api';
-import { auth, googleDriveProvider, googleProvider } from '../lib/firebase';
+import {
+  auth,
+  createWorkspaceHintProvider,
+  googleDriveProvider,
+  googleProvider,
+  workspaceAuth,
+} from '../lib/firebase';
 import { ensureUserProfile, updateOwnProfile } from '../lib/firestoreApi';
 import { registerCollectorSelfProfile } from '../lib/wasteClient';
 import { useLanguage } from './LanguageContext';
@@ -74,6 +80,7 @@ function clearPendingSignup(): void {
 
 // Keep Google Workspace OAuth access token strictly in memory (never localStorage/sessionStorage).
 let cachedGoogleAccessToken: string | null = null;
+let cachedGoogleTokenExpiresAt = 0;
 
 interface AuthContextValue {
   user: AuthUser | null;
@@ -83,6 +90,7 @@ interface AuthContextValue {
     role?: 'student' | 'waste_collector';
     phone?: string;
     zone?: string;
+    requestWorkspace?: boolean;
   }) => Promise<void>;
   loginWithEmail: (email: string, password: string) => Promise<void>;
   signupWithEmail: (params: {
@@ -121,6 +129,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const pendingDefaultsRef = useRef<SignupDefaults | undefined>(undefined);
   const languageRef = useRef(language);
   const hasExplicitChoiceRef = useRef(hasExplicitChoice);
+  const workspaceAuthPromiseRef = useRef<Promise<string> | null>(null);
 
   useEffect(() => {
     languageRef.current = language;
@@ -174,6 +183,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       if (!firebaseUser) {
         cachedGoogleAccessToken = null;
+        cachedGoogleTokenExpiresAt = 0;
         setHasWorkspaceToken(false);
         setUser(null);
         setPendingVerificationEmail(null);
@@ -183,6 +193,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       if (!firebaseUser.emailVerified) {
         cachedGoogleAccessToken = null;
+        cachedGoogleTokenExpiresAt = 0;
         setHasWorkspaceToken(false);
         setUser(null);
         setPendingVerificationEmail(firebaseUser.email ?? '');
@@ -208,6 +219,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       role?: 'student' | 'waste_collector';
       phone?: string;
       zone?: string;
+      requestWorkspace?: boolean;
     }) => {
       if (options?.role === 'waste_collector') {
         pendingDefaultsRef.current = {
@@ -223,7 +235,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       try {
-        await signInWithPopup(auth, googleProvider);
+        const provider = options?.requestWorkspace ? googleDriveProvider : googleProvider;
+        const result = await signInWithPopup(auth, provider);
+        if (options?.requestWorkspace) {
+          const credential = GoogleAuthProvider.credentialFromResult(result);
+          if (credential?.accessToken) {
+            cachedGoogleAccessToken = credential.accessToken;
+            cachedGoogleTokenExpiresAt = Date.now() + 50 * 60 * 1000;
+            setHasWorkspaceToken(true);
+          }
+        }
       } catch (err) {
         pendingDefaultsRef.current = undefined;
         throw err;
@@ -233,31 +254,63 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const authorizeGoogleWorkspace = useCallback(async (forceRefresh = false): Promise<string> => {
-    if (!forceRefresh && cachedGoogleAccessToken) {
+    if (!forceRefresh && cachedGoogleAccessToken && Date.now() < cachedGoogleTokenExpiresAt) {
       return cachedGoogleAccessToken;
+    }
+
+    if (workspaceAuthPromiseRef.current) {
+      return workspaceAuthPromiseRef.current;
     }
 
     const currentUser = auth.currentUser;
     const hasGoogleProvider =
-      currentUser?.providerData.some((provider) => provider.providerId === 'google.com') ?? false;
+      currentUser?.providerData.some((p) => p.providerId === 'google.com') ?? false;
 
-    const result =
-      currentUser && hasGoogleProvider
-        ? await reauthenticateWithPopup(currentUser, googleDriveProvider)
-        : await signInWithPopup(auth, googleDriveProvider);
+    const provider = forceRefresh
+      ? googleDriveProvider
+      : createWorkspaceHintProvider(currentUser?.email);
 
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error('missing_google_access_token');
-    }
-    cachedGoogleAccessToken = credential.accessToken;
-    setHasWorkspaceToken(true);
-    return credential.accessToken;
+    const runPopup = async (): Promise<string> => {
+      try {
+        const result =
+          currentUser && !hasGoogleProvider
+            ? await linkWithPopup(currentUser, provider)
+            : await signInWithPopup(workspaceAuth, provider);
+
+        const credential = GoogleAuthProvider.credentialFromResult(result);
+        if (!credential?.accessToken) {
+          throw Object.assign(new Error('missing_google_access_token'), {
+            code: 'missing_google_access_token',
+          });
+        }
+        cachedGoogleAccessToken = credential.accessToken;
+        cachedGoogleTokenExpiresAt = Date.now() + 50 * 60 * 1000;
+        setHasWorkspaceToken(true);
+        return credential.accessToken;
+      } catch (err) {
+        const code =
+          typeof (err as { code?: unknown })?.code === 'string'
+            ? (err as { code: string }).code
+            : err instanceof Error
+              ? err.message
+              : 'unknown';
+        console.error('Google Workspace OAuth error:', code, err);
+        throw err;
+      }
+    };
+
+    const promise = runPopup().finally(() => {
+      workspaceAuthPromiseRef.current = null;
+    });
+    workspaceAuthPromiseRef.current = promise;
+    return promise;
   }, []);
 
   const clearGoogleAccessToken = useCallback(() => {
     cachedGoogleAccessToken = null;
+    cachedGoogleTokenExpiresAt = 0;
     setHasWorkspaceToken(false);
+    void signOut(workspaceAuth).catch(() => {});
   }, []);
 
   const loginWithEmail = useCallback(async (email: string, password: string) => {
@@ -369,12 +422,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     cachedGoogleAccessToken = null;
+    cachedGoogleTokenExpiresAt = 0;
     setHasWorkspaceToken(false);
     pendingDefaultsRef.current = undefined;
     clearPendingSignup();
     setPendingVerificationEmail(null);
     setUser(null);
-    await signOut(auth);
+    await Promise.allSettled([signOut(auth), signOut(workspaceAuth)]);
   }, []);
 
   const changeLanguage = useCallback(

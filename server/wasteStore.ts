@@ -406,11 +406,44 @@ export function ensureWasteAndEmailTables(): void {
       order_number TEXT NOT NULL,
       event TEXT NOT NULL,
       recipient_email TEXT NOT NULL,
+      channel TEXT NOT NULL DEFAULT 'smtp',
       sent_at TEXT NOT NULL,
       UNIQUE(order_number, event)
     );
     CREATE INDEX IF NOT EXISTS idx_order_email_order_event ON order_email_dispatches (order_number, event);
+
+    CREATE TABLE IF NOT EXISTS workspace_settings (
+      id TEXT PRIMARY KEY,
+      spreadsheet_id TEXT NOT NULL DEFAULT '',
+      spreadsheet_title TEXT NOT NULL DEFAULT '',
+      spreadsheet_url TEXT NOT NULL DEFAULT '',
+      sheets_auto_sync INTEGER NOT NULL DEFAULT 0,
+      gmail_auto_order_email INTEGER NOT NULL DEFAULT 0,
+      gmail_auto_enabled_at TEXT NOT NULL DEFAULT '',
+      last_sheets_sync_at TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
+    );
   `);
+
+  const emailCols = (
+    db.prepare(`PRAGMA table_info(order_email_dispatches)`).all() as Array<{ name: string }>
+  ).map((c) => c.name);
+  if (!emailCols.includes('channel')) {
+    db.exec(`ALTER TABLE order_email_dispatches ADD COLUMN channel TEXT NOT NULL DEFAULT 'smtp'`);
+  }
+
+  const existingWorkspace = db
+    .prepare(`SELECT id FROM workspace_settings WHERE id = 'default'`)
+    .get();
+  if (!existingWorkspace) {
+    db.prepare(
+      `INSERT INTO workspace_settings (
+        id, spreadsheet_id, spreadsheet_title, spreadsheet_url,
+        sheets_auto_sync, gmail_auto_order_email, gmail_auto_enabled_at,
+        last_sheets_sync_at, updated_at
+      ) VALUES ('default', '', '', '', 0, 0, '', '', ?)`
+    ).run(new Date().toISOString());
+  }
 
   const canteenCount = db.prepare(`SELECT COUNT(*) AS cnt FROM canteens`).get() as { cnt: number };
   if (canteenCount.cnt === 0) {
@@ -428,10 +461,19 @@ ensureWasteAndEmailTables();
 
 // --- Atomic Order Email Deduplication ---
 
+export interface OrderEmailDispatchRow {
+  order_number: string;
+  event: string;
+  recipient_email: string;
+  channel: string;
+  sent_at: string;
+}
+
 export function claimOrderEmailDispatch(
   orderNumber: string,
   event: string,
-  recipientEmail: string
+  recipientEmail: string,
+  channel: 'smtp' | 'gmail' = 'smtp'
 ): boolean {
   const cleanOrder = orderNumber.trim().toUpperCase();
   const cleanEvent = event.trim().toLowerCase();
@@ -440,10 +482,10 @@ export function claimOrderEmailDispatch(
 
   const result = db
     .prepare(
-      `INSERT OR IGNORE INTO order_email_dispatches (order_number, event, recipient_email, sent_at)
-       VALUES (?, ?, ?, ?)`
+      `INSERT OR IGNORE INTO order_email_dispatches (order_number, event, recipient_email, channel, sent_at)
+       VALUES (?, ?, ?, ?, ?)`
     )
-    .run(cleanOrder, cleanEvent, cleanEmail, new Date().toISOString());
+    .run(cleanOrder, cleanEvent, cleanEmail, channel, new Date().toISOString());
   return result.changes === 1;
 }
 
@@ -455,6 +497,118 @@ export function releaseOrderEmailDispatch(orderNumber: string, event: string): v
     cleanOrder,
     cleanEvent
   );
+}
+
+export function listOrderEmailDispatches(limitCount = 400): OrderEmailDispatchRow[] {
+  return db
+    .prepare(
+      `SELECT order_number, event, recipient_email, channel, sent_at
+       FROM order_email_dispatches
+       ORDER BY id DESC
+       LIMIT ?`
+    )
+    .all(limitCount) as OrderEmailDispatchRow[];
+}
+
+export interface WorkspaceSettingsRecord {
+  spreadsheetId: string;
+  spreadsheetTitle: string;
+  spreadsheetUrl: string;
+  sheetsAutoSync: boolean;
+  gmailAutoOrderEmail: boolean;
+  gmailAutoEnabledAt: string;
+  lastSheetsSyncAt: string;
+  updatedAt: string;
+}
+
+export function getWorkspaceSettings(): WorkspaceSettingsRecord {
+  const row = db
+    .prepare(`SELECT * FROM workspace_settings WHERE id = 'default'`)
+    .get() as
+    | {
+        spreadsheet_id: string;
+        spreadsheet_title: string;
+        spreadsheet_url: string;
+        sheets_auto_sync: number;
+        gmail_auto_order_email: number;
+        gmail_auto_enabled_at: string;
+        last_sheets_sync_at: string;
+        updated_at: string;
+      }
+    | undefined;
+
+  if (!row) {
+    ensureWasteAndEmailTables();
+    return getWorkspaceSettings();
+  }
+
+  return {
+    spreadsheetId: row.spreadsheet_id || '',
+    spreadsheetTitle: row.spreadsheet_title || '',
+    spreadsheetUrl: row.spreadsheet_url || '',
+    sheetsAutoSync: row.sheets_auto_sync === 1,
+    gmailAutoOrderEmail: row.gmail_auto_order_email === 1,
+    gmailAutoEnabledAt: row.gmail_auto_enabled_at || '',
+    lastSheetsSyncAt: row.last_sheets_sync_at || '',
+    updatedAt: row.updated_at || '',
+  };
+}
+
+export function saveWorkspaceSettings(updates: {
+  spreadsheetId?: string;
+  spreadsheetTitle?: string;
+  spreadsheetUrl?: string;
+  sheetsAutoSync?: boolean;
+  gmailAutoOrderEmail?: boolean;
+  lastSheetsSyncAt?: string;
+}): WorkspaceSettingsRecord {
+  const current = getWorkspaceSettings();
+  const nowIso = new Date().toISOString();
+
+  const nextSpreadsheetId =
+    updates.spreadsheetId !== undefined ? updates.spreadsheetId : current.spreadsheetId;
+  const nextSpreadsheetTitle =
+    updates.spreadsheetTitle !== undefined ? updates.spreadsheetTitle : current.spreadsheetTitle;
+  const nextSpreadsheetUrl =
+    updates.spreadsheetUrl !== undefined ? updates.spreadsheetUrl : current.spreadsheetUrl;
+  const nextSheetsAutoSync =
+    updates.sheetsAutoSync !== undefined ? updates.sheetsAutoSync : current.sheetsAutoSync;
+  const nextGmailAuto =
+    updates.gmailAutoOrderEmail !== undefined
+      ? updates.gmailAutoOrderEmail
+      : current.gmailAutoOrderEmail;
+  const nextGmailEnabledAt =
+    updates.gmailAutoOrderEmail === true && !current.gmailAutoOrderEmail
+      ? nowIso
+      : updates.gmailAutoOrderEmail === false
+        ? ''
+        : current.gmailAutoEnabledAt;
+  const nextLastSyncAt =
+    updates.lastSheetsSyncAt !== undefined ? updates.lastSheetsSyncAt : current.lastSheetsSyncAt;
+
+  db.prepare(
+    `UPDATE workspace_settings
+     SET spreadsheet_id = ?,
+         spreadsheet_title = ?,
+         spreadsheet_url = ?,
+         sheets_auto_sync = ?,
+         gmail_auto_order_email = ?,
+         gmail_auto_enabled_at = ?,
+         last_sheets_sync_at = ?,
+         updated_at = ?
+     WHERE id = 'default'`
+  ).run(
+    nextSpreadsheetId,
+    nextSpreadsheetTitle,
+    nextSpreadsheetUrl,
+    nextSheetsAutoSync ? 1 : 0,
+    nextGmailAuto ? 1 : 0,
+    nextGmailEnabledAt,
+    nextLastSyncAt,
+    nowIso
+  );
+
+  return getWorkspaceSettings();
 }
 
 // --- Canteen Master & Staff Scoping ---

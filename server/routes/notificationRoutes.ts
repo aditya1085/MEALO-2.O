@@ -14,11 +14,16 @@ import {
   getMerchantSettlementAccount,
   type OrderPaymentMethod,
 } from '../paymentStore.ts';
-import { claimOrderEmailDispatch, releaseOrderEmailDispatch } from '../wasteStore.ts';
+import {
+  claimOrderEmailDispatch,
+  listOrderEmailDispatches,
+  releaseOrderEmailDispatch,
+} from '../wasteStore.ts';
 
 const VALID_EVENTS = new Set<OrderEmailEvent>([
   'payment_pending',
   'received',
+  'preparing',
   'ready',
   'collected',
   'cancelled',
@@ -100,7 +105,11 @@ notificationRouter.post(
       res.status(403).json({ error: 'forbidden_for_collector' });
       return;
     }
-    if ((event === 'ready' || event === 'collected') && callerRole !== 'staff' && callerRole !== 'admin') {
+    if (
+      (event === 'preparing' || event === 'ready' || event === 'collected') &&
+      callerRole !== 'staff' &&
+      callerRole !== 'admin'
+    ) {
       res.status(403).json({ error: 'staff_or_admin_only' });
       return;
     }
@@ -159,7 +168,7 @@ notificationRouter.post(
 
     const finalRecipient = recipientEmail || callerEmail;
     if (finalRecipient && emailConfigured) {
-      const claimed = claimOrderEmailDispatch(orderNumber, event, finalRecipient);
+      const claimed = claimOrderEmailDispatch(orderNumber, event, finalRecipient, 'smtp');
       if (claimed) {
         const emailResult = await sendOrderNotificationEmail({
           to: finalRecipient,
@@ -195,5 +204,79 @@ notificationRouter.post(
       emailSent,
       emailConfigured,
     });
+  })
+);
+
+notificationRouter.get(
+  '/email-status',
+  requireFirebaseVerifiedUser,
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const role = await fetchCallerFirestoreRole(req);
+    if (role !== 'admin') {
+      res.status(403).json({ error: 'admin_only' });
+      return;
+    }
+
+    res.json({
+      emailConfigured: isMailerConfigured(),
+      dispatches: listOrderEmailDispatches(400),
+    });
+  })
+);
+
+notificationRouter.post(
+  '/gmail-dispatch/claim',
+  requireFirebaseVerifiedUser,
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const role = await fetchCallerFirestoreRole(req);
+    if (role !== 'admin') {
+      res.status(403).json({ error: 'admin_only' });
+      return;
+    }
+
+    const body = (req.body as Record<string, unknown>) ?? {};
+    const orderNumber =
+      typeof body.orderNumber === 'string' ? body.orderNumber.trim().toUpperCase() : '';
+    const event = typeof body.event === 'string' ? (body.event as OrderEmailEvent) : null;
+    const recipientEmail =
+      typeof body.recipientEmail === 'string' ? body.recipientEmail.trim().toLowerCase().slice(0, 254) : '';
+
+    if (
+      !event ||
+      !VALID_EVENTS.has(event) ||
+      !ORDER_NUMBER_RE.test(orderNumber) ||
+      !EMAIL_RE.test(recipientEmail)
+    ) {
+      res.status(400).json({ error: 'invalid_dispatch_claim' });
+      return;
+    }
+
+    const claimed = claimOrderEmailDispatch(orderNumber, event, recipientEmail, 'gmail');
+    res.json({ ok: true, claimed });
+  })
+);
+
+notificationRouter.post(
+  '/gmail-dispatch/release',
+  requireFirebaseVerifiedUser,
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const role = await fetchCallerFirestoreRole(req);
+    if (role !== 'admin') {
+      res.status(403).json({ error: 'admin_only' });
+      return;
+    }
+
+    const body = (req.body as Record<string, unknown>) ?? {};
+    const orderNumber =
+      typeof body.orderNumber === 'string' ? body.orderNumber.trim().toUpperCase() : '';
+    const event = typeof body.event === 'string' ? (body.event as OrderEmailEvent) : null;
+
+    if (!event || !VALID_EVENTS.has(event) || !ORDER_NUMBER_RE.test(orderNumber)) {
+      res.status(400).json({ error: 'invalid_dispatch_release' });
+      return;
+    }
+
+    releaseOrderEmailDispatch(orderNumber, event);
+    res.json({ ok: true });
   })
 );

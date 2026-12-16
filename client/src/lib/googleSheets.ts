@@ -83,6 +83,19 @@ async function googleFetchJson<T>(
   return payload;
 }
 
+export function extractSpreadsheetId(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const urlMatch = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  if (urlMatch?.[1]) {
+    return urlMatch[1];
+  }
+  if (/^[a-zA-Z0-9-_]{20,100}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
 export async function listUserSpreadsheets(
   accessToken: string,
   searchQuery?: string
@@ -99,7 +112,9 @@ export async function listUserSpreadsheets(
   const params = new URLSearchParams({
     q: parts.join(' and '),
     orderBy: 'modifiedTime desc',
-    pageSize: '25',
+    pageSize: '50',
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true',
     fields: 'files(id,name,modifiedTime,webViewLink)',
   });
 
@@ -156,7 +171,7 @@ export async function readSheetValues(
   accessToken: string,
   spreadsheetId: string,
   sheetTitle: string,
-  maxRows = 200
+  maxRows = 300
 ): Promise<string[][]> {
   const safeRange = escapeA1SheetName(sheetTitle);
   const data = await googleFetchJson<{ values?: Array<Array<string | number | boolean>> }>(
@@ -164,10 +179,13 @@ export async function readSheetValues(
     accessToken
   );
 
+  const rawRows = (data.values ?? []).map((row) => row.map((cell) => String(cell ?? '')));
   const clampedMax = Math.max(1, Math.min(500, maxRows));
-  return (data.values ?? [])
-    .slice(0, clampedMax)
-    .map((row) => row.map((cell) => String(cell ?? '')));
+  if (rawRows.length <= clampedMax) {
+    return rawRows;
+  }
+  const [header, ...rest] = rawRows;
+  return [header, ...rest.slice(-(clampedMax - 1))];
 }
 
 export async function createMealoSpreadsheet(
@@ -194,6 +212,7 @@ export async function createMealoSpreadsheet(
         { properties: { title: 'Orders', gridProperties: { frozenRowCount: 1 } } },
         { properties: { title: 'Menu Items', gridProperties: { frozenRowCount: 1 } } },
         { properties: { title: 'Waste Management', gridProperties: { frozenRowCount: 1 } } },
+        { properties: { title: 'Payments', gridProperties: { frozenRowCount: 1 } } },
       ],
     }),
   });
@@ -212,13 +231,93 @@ export async function createMealoSpreadsheet(
   };
 }
 
+function mergeSheetTableRows(
+  existingValues: string[][],
+  incomingRows: Array<Array<string | number | boolean | null | undefined>>
+): { values: string[][]; changed: boolean } {
+  const sanitizedIncoming = incomingRows.map((row) => row.map(neutralizeFormulaCell));
+  if (sanitizedIncoming.length === 0) {
+    return { values: existingValues, changed: false };
+  }
+
+  if (existingValues.length === 0) {
+    return { values: sanitizedIncoming, changed: true };
+  }
+
+  const incomingHeader = sanitizedIncoming[0];
+  const incomingData = sanitizedIncoming.slice(1);
+  const existingHeader = existingValues[0].map((cell) => String(cell ?? '').trim());
+  const existingData = existingValues.slice(1);
+
+  const primaryHeaderKey = (incomingHeader[0] ?? '').trim().toLowerCase();
+  const existingCol0Key = (existingHeader[0] ?? '').trim().toLowerCase();
+  const headerOverlapCount = incomingHeader.filter((col) =>
+    existingHeader.some((eh) => eh.toLowerCase() === col.trim().toLowerCase())
+  ).length;
+
+  // If the existing tab already has MEALO-compatible structure (or has only header), merge in place by Col 0 key and append new rows
+  const isCompatibleExistingTab =
+    existingHeader.length === 0 ||
+    existingCol0Key === primaryHeaderKey ||
+    headerOverlapCount >= 2;
+
+  if (!isCompatibleExistingTab) {
+    // Existing tab uses completely custom user columns; preserve existing rows intact and append new records at the bottom cleanly
+    const existingKeys = new Set(
+      existingValues.map((row) => String(row[0] ?? '').trim().toUpperCase()).filter(Boolean)
+    );
+    const brandNew = incomingData.filter((row) => {
+      const key = String(row[0] ?? '').trim().toUpperCase();
+      return !key || !existingKeys.has(key);
+    });
+    if (brandNew.length === 0) {
+      return { values: existingValues, changed: false };
+    }
+    return { values: [...existingValues, ...brandNew], changed: true };
+  }
+
+  const extraHeaders = existingHeader.slice(incomingHeader.length);
+  const finalHeader = [...incomingHeader, ...extraHeaders];
+
+  const mergedRows: string[][] = existingData.map((row) => [...row]);
+  const keyToRowIndex = new Map<string, number>();
+
+  for (let i = 0; i < mergedRows.length; i += 1) {
+    const key = String(mergedRows[i]?.[0] ?? '').trim().toUpperCase();
+    if (key && !keyToRowIndex.has(key)) {
+      keyToRowIndex.set(key, i);
+    }
+  }
+
+  const rowsToAppend: string[][] = [];
+  for (const incRow of incomingData) {
+    const key = String(incRow[0] ?? '').trim().toUpperCase();
+    if (key && keyToRowIndex.has(key)) {
+      const idx = keyToRowIndex.get(key)!;
+      const existingRow = mergedRows[idx] ?? [];
+      const extraCells = existingRow.slice(incRow.length);
+      mergedRows[idx] = [...incRow, ...extraCells];
+    } else {
+      rowsToAppend.push(incRow);
+    }
+  }
+
+  const finalValues = [finalHeader, ...mergedRows, ...rowsToAppend];
+  const normalize = (table: string[][]) =>
+    JSON.stringify(table.map((row) => row.map((cell) => String(cell ?? ''))));
+  const changed = normalize(existingValues) !== normalize(finalValues);
+
+  return { values: finalValues, changed };
+}
+
 export async function syncRowsToSheetTab(params: {
   accessToken: string;
   spreadsheetId: string;
   tabTitle: string;
   rows: Array<Array<string | number | boolean | null | undefined>>;
+  mergeExisting?: boolean;
 }): Promise<{ updatedRows: number; metadata: SpreadsheetMetadata }> {
-  const { accessToken, spreadsheetId, tabTitle, rows } = params;
+  const { accessToken, spreadsheetId, tabTitle, rows, mergeExisting = true } = params;
 
   let metadata = await getSpreadsheetMetadata(accessToken, spreadsheetId);
   const existingTab = metadata.sheets.find(
@@ -249,17 +348,41 @@ export async function syncRowsToSheetTab(params: {
     metadata = await getSpreadsheetMetadata(accessToken, spreadsheetId);
   }
 
-  const clearRange = escapeA1SheetName(resolvedTabTitle);
-  await googleFetchJson(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(clearRange)}:clear`,
-    accessToken,
-    {
-      method: 'POST',
-      body: JSON.stringify({}),
-    }
-  );
+  let valuesToWrite: string[][];
+  if (mergeExisting && existingTab) {
+    const safeReadRange = escapeA1SheetName(resolvedTabTitle);
+    const existingData = await googleFetchJson<{
+      values?: Array<Array<string | number | boolean>>;
+    }>(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(safeReadRange)}`,
+      accessToken
+    ).catch(() => ({ values: [] as Array<Array<string | number | boolean>> }));
 
-  const sanitizedValues = rows.map((row) => row.map(neutralizeFormulaCell));
+    const existingValues = (existingData.values ?? []).map((row) =>
+      row.map((cell) => String(cell ?? ''))
+    );
+
+    const merged = mergeSheetTableRows(existingValues, rows);
+    if (!merged.changed) {
+      return {
+        updatedRows: 0,
+        metadata,
+      };
+    }
+    valuesToWrite = merged.values;
+  } else {
+    const clearRange = escapeA1SheetName(resolvedTabTitle);
+    await googleFetchJson(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(clearRange)}:clear`,
+      accessToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }
+    );
+    valuesToWrite = rows.map((row) => row.map(neutralizeFormulaCell));
+  }
+
   const writeRange = `${escapeA1SheetName(resolvedTabTitle)}!A1`;
   const result = await googleFetchJson<{ updatedRows?: number }>(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(writeRange)}?valueInputOption=RAW`,
@@ -269,13 +392,13 @@ export async function syncRowsToSheetTab(params: {
       body: JSON.stringify({
         range: writeRange,
         majorDimension: 'ROWS',
-        values: sanitizedValues,
+        values: valuesToWrite,
       }),
     }
   );
 
   return {
-    updatedRows: result.updatedRows ?? sanitizedValues.length,
+    updatedRows: result.updatedRows ?? valuesToWrite.length,
     metadata,
   };
 }

@@ -1,6 +1,19 @@
 // Admin laptop interface coordinating date-filtered Firestore reports, menu management, Google Drive Picker, user roles, and CSV downloads.
 
-import { BarChart3, BookOpen, ClipboardCheck, FileSpreadsheet, Landmark, LifeBuoy, Mail, Power, Recycle, Users } from 'lucide-react';
+import {
+  BarChart3,
+  BookOpen,
+  ClipboardCheck,
+  ExternalLink,
+  FileSpreadsheet,
+  Landmark,
+  LifeBuoy,
+  Mail,
+  Power,
+  Recycle,
+  RefreshCw,
+  Users,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AdminAvailabilityTab } from '../components/AdminAvailabilityTab';
 import { AdminDashboardTab } from '../components/AdminDashboardTab';
@@ -13,6 +26,7 @@ import { AdminUsersTab } from '../components/AdminUsersTab';
 import { AdminWasteTab } from '../components/AdminWasteTab';
 import { AppShell, type NavItem } from '../components/AppShell';
 import { StaffOrdersTab } from '../components/StaffOrdersTab';
+import { AdminWorkspaceProvider, useAdminWorkspace } from '../context/AdminWorkspaceContext';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import type { AuthUser, UserRole } from '../lib/api';
@@ -71,6 +85,7 @@ import type {
   SupportTicketRecord,
   SupportTicketStatus,
 } from '../lib/types';
+import { getWorkspaceAuthErrorDetails, isInsideIframe } from '../lib/workspaceClient';
 
 const ALLOWED_DRIVE_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
@@ -90,6 +105,72 @@ type AdminTabId =
 interface AdminHomeProps {
   onLogout: () => void;
   initialTab?: AdminTabId;
+}
+
+function AdminWorkspaceResumeBanner() {
+  const {
+    needsResumePrompt,
+    isConnectingWorkspace,
+    workspaceSettings,
+    resumeWorkspaceSession,
+  } = useAdminWorkspace();
+  const { t } = useLanguage();
+  const [resumeError, setResumeError] = useState<string | null>(null);
+  const [suggestNewTab, setSuggestNewTab] = useState(false);
+
+  if (!needsResumePrompt) return null;
+
+  const insideIframe = isInsideIframe();
+
+  return (
+    <div className="mb-5 rounded-2xl border border-[#C6D5F7] bg-[#EEF3FF] px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="space-y-1 min-w-0">
+        <p className="text-sm font-bold text-[#17378C]">{t('workspaceResumeBannerTitle')}</p>
+        <p className="text-xs text-[#454D5E] leading-relaxed">
+          {t('workspaceResumeBannerDesc')}
+          {workspaceSettings?.spreadsheetTitle ? ` (${workspaceSettings.spreadsheetTitle})` : ''}
+        </p>
+        {resumeError && (
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <p className="text-xs font-medium text-[#9B2C20]">{resumeError}</p>
+            {suggestNewTab && (
+              <a
+                href={typeof window !== 'undefined' ? window.location.href : '#'}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-full bg-white border border-[#C6D5F7] px-2.5 py-1 text-[11px] font-semibold text-[#17378C] hover:bg-[#FAF7F0] transition-colors"
+              >
+                <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                <span>{t('workspaceOpenNewTabBtn')}</span>
+              </a>
+            )}
+          </div>
+        )}
+      </div>
+      <button
+        type="button"
+        disabled={isConnectingWorkspace}
+        onClick={() => {
+          setResumeError(null);
+          setSuggestNewTab(false);
+          void resumeWorkspaceSession(false).catch((err) => {
+            const { key, suggestNewTab: showTabHint } = getWorkspaceAuthErrorDetails(err, 'sheets');
+            setResumeError(t(key));
+            setSuggestNewTab(showTabHint && insideIframe);
+          });
+        }}
+        className="shrink-0 inline-flex items-center justify-center gap-2 rounded-full bg-[#17378C] hover:bg-[#10286B] disabled:opacity-60 text-white text-xs font-semibold px-4 py-2.5 transition-colors cursor-pointer"
+      >
+        <RefreshCw
+          className={`w-3.5 h-3.5 ${isConnectingWorkspace ? 'animate-spin' : ''}`}
+          aria-hidden="true"
+        />
+        <span>
+          {isConnectingWorkspace ? t('workspaceResumingBtn') : t('workspaceResumeBannerBtn')}
+        </span>
+      </button>
+    </div>
+  );
 }
 
 export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps) {
@@ -447,6 +528,7 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
           order: updatedOrder,
           event: 'received',
           language,
+          fallbackEmail: users.find((u) => u.uid === order.user_id)?.email ?? null,
         })
       );
     } catch {
@@ -490,13 +572,17 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
         if (currentStatus === 'received') {
           showOrdersSuccess(`${t('adminOrderAcceptedNotice')} (#${targetOrder.order_number})`);
         }
-        if (nextStatus === 'ready' || nextStatus === 'collected') {
+        if (nextStatus === 'preparing' || nextStatus === 'ready' || nextStatus === 'collected') {
           void getIdToken().then((idToken) =>
             triggerOrderNotification({
               idToken,
               order: { ...targetOrder, status: nextStatus },
               event: nextStatus,
               language,
+              fallbackEmail:
+                targetOrder.notify_email ||
+                users.find((u) => u.uid === targetOrder.user_id)?.email ||
+                null,
             })
           );
         }
@@ -940,14 +1026,22 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
   ];
 
   return (
-    <AppShell
-      navItems={navItems}
-      activeTab={activeTab}
-      onTabChange={(tab) => setActiveTab(tab as AdminTabId)}
-      onLogout={onLogout}
-      variant="desktop-sidebar"
+    <AdminWorkspaceProvider
+      users={users}
+      orders={liveOrders}
+      menuItems={menuItems}
+      paymentLedger={paymentLedger}
+      merchant={paymentLedger?.merchant ?? paymentConfig?.merchant ?? null}
     >
-      {activeTab === 'overview' && (
+      <AppShell
+        navItems={navItems}
+        activeTab={activeTab}
+        onTabChange={(tab) => setActiveTab(tab as AdminTabId)}
+        onLogout={onLogout}
+        variant="desktop-sidebar"
+      >
+        <AdminWorkspaceResumeBanner />
+        {activeTab === 'overview' && (
         <AdminDashboardTab
           report={report}
           selectedDate={selectedDate}
@@ -1058,6 +1152,7 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
         <AdminSheetsTab
           users={users}
           menuItems={menuItems}
+          paymentLedger={paymentLedger}
           onCreateMenuItem={handleCreateMenuItem}
         />
       )}
@@ -1067,8 +1162,10 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
           users={users}
           orders={liveOrders}
           tickets={supportTickets}
+          merchant={paymentLedger?.merchant ?? paymentConfig?.merchant ?? null}
         />
       )}
-    </AppShell>
+      </AppShell>
+    </AdminWorkspaceProvider>
   );
 }

@@ -182,7 +182,13 @@ export async function sendPasswordResetEmail(params: {
   });
 }
 
-export type OrderEmailEvent = 'payment_pending' | 'received' | 'ready' | 'collected' | 'cancelled';
+export type OrderEmailEvent =
+  | 'payment_pending'
+  | 'received'
+  | 'preparing'
+  | 'ready'
+  | 'collected'
+  | 'cancelled';
 
 export interface OrderNotificationEmailPayload {
   to: string;
@@ -264,6 +270,10 @@ export async function sendOrderNotificationEmail(
         return isHindi
           ? `MEALO डिजिटल बिल और टोकन #${payload.orderNumber} — ऑर्डर कन्फर्म`
           : `MEALO Digital Bill & Token #${payload.orderNumber} — Order Confirmed`;
+      case 'preparing':
+        return isHindi
+          ? `MEALO टोकन #${payload.orderNumber} — आपका ऑर्डर स्वीकार किया गया और बन रहा है`
+          : `MEALO Token #${payload.orderNumber} — Order Confirmed & Preparing`;
       case 'ready':
         return isHindi
           ? `MEALO टोकन #${payload.orderNumber} — काउंटर पर तैयार है`
@@ -285,6 +295,8 @@ export async function sendOrderNotificationEmail(
         return isHindi ? 'भुगतान बाकी है' : 'Payment Pending';
       case 'received':
         return isHindi ? 'ऑर्डर कन्फर्म (मिल गया)' : 'Order Confirmed (Received)';
+      case 'preparing':
+        return isHindi ? 'ऑर्डर स्वीकार · तैयार हो रहा है' : 'Confirmed · Preparing in Kitchen';
       case 'ready':
         return isHindi ? 'काउंटर पर तैयार है' : 'Ready for Pickup';
       case 'collected':
@@ -304,6 +316,10 @@ export async function sendOrderNotificationEmail(
         return isHindi
           ? 'आपका भुगतान सफल हो गया है और आपका ऑर्डर किचन में भेज दिया गया है। काउंटर पर अपना टोकन दिखाएं।'
           : 'Your payment has been received and your order is confirmed! Show your token number at the canteen counter when ready.';
+      case 'preparing':
+        return isHindi
+          ? 'कैंटीन ने आपका ऑर्डर स्वीकार कर लिया है और अब यह तैयार हो रहा है। तैयार होते ही आपको सूचित किया जाएगा।'
+          : 'The canteen team has accepted your order and started preparing it now. We will let you know as soon as it is ready at the counter.';
       case 'ready':
         return isHindi
           ? 'आपका ऑर्डर काउंटर पर तैयार है! कृपया आकर अपना खाना लें और अपना टोकन दिखाएं।'

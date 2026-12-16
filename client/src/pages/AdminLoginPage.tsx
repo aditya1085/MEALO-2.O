@@ -64,6 +64,7 @@ export function AdminLoginPage({
   const [resendCooldownSec, setResendCooldownSec] = useState(0);
   const [isResending, setIsResending] = useState(false);
   const [forgotEmail, setForgotEmail] = useState('');
+  const [connectWorkspaceOnSignIn, setConnectWorkspaceOnSignIn] = useState(true);
 
   useEffect(() => {
     if (pendingVerificationEmail) {
@@ -129,7 +130,7 @@ export function AdminLoginPage({
     setInfoMessage(null);
     setIsSubmitting(true);
     try {
-      await loginWithGoogle();
+      await loginWithGoogle({ requestWorkspace: connectWorkspaceOnSignIn });
     } catch (err) {
       setErrorMessage(mapFirebaseAuthError(err));
     } finally {
@@ -445,6 +446,16 @@ export function AdminLoginPage({
                     </svg>
                     <span>{t('adminSignInWithGoogle')}</span>
                   </button>
+
+                  <label className="mt-3 flex items-start gap-2.5 text-xs text-[#5A6275] cursor-pointer select-none px-1">
+                    <input
+                      type="checkbox"
+                      checked={connectWorkspaceOnSignIn}
+                      onChange={(e) => setConnectWorkspaceOnSignIn(e.target.checked)}
+                      className="mt-0.5 rounded border-[#D6CCBC] text-[#17378C] focus:ring-[#17378C]"
+                    />
+                    <span>{t('adminConnectWorkspaceOnLoginLabel')}</span>
+                  </label>
 
                   <div className="my-5 flex items-center gap-3 text-xs text-[#5A6275]">
                     <div className="h-px flex-1 bg-[#E4DDD0]" />

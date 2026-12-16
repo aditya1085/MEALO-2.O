@@ -1,11 +1,18 @@
 // Firebase client SDK initialization, separate Google Sign-In vs Drive Picker providers, startup connection check, and structured Firestore error handler.
 
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  browserPopupRedirectResolver,
+  getAuth,
+  GoogleAuthProvider,
+  initializeAuth,
+  inMemoryPersistence,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
+const workspaceApp = initializeApp(firebaseConfig, 'mealo-workspace-auth');
 
 export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/drive',
@@ -35,6 +42,10 @@ const firestoreDatabaseId =
 
 export const db = getFirestore(app, firestoreDatabaseId);
 export const auth = getAuth(app);
+export const workspaceAuth = initializeAuth(workspaceApp, {
+  persistence: inMemoryPersistence,
+  popupRedirectResolver: browserPopupRedirectResolver,
+});
 
 // Keep standard Google Sign-In free of sensitive Workspace scopes so every user can sign in cleanly.
 export const googleProvider = new GoogleAuthProvider();
@@ -46,6 +57,19 @@ for (const scope of WORKSPACE_SCOPES) {
   googleDriveProvider.addScope(scope);
 }
 googleDriveProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Hint-based provider used when refreshing an already signed-in Admin's Workspace token without forcing account switching.
+export function createWorkspaceHintProvider(loginHint?: string | null): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  for (const scope of WORKSPACE_SCOPES) {
+    provider.addScope(scope);
+  }
+  const cleanHint = (loginHint || '').trim();
+  if (cleanHint) {
+    provider.setCustomParameters({ login_hint: cleanHint });
+  }
+  return provider;
+}
 
 export enum OperationType {
   CREATE = 'create',

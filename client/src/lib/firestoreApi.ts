@@ -46,6 +46,15 @@ import type {
   WasteReason,
   WasteRecord,
 } from './types';
+import { fetchAdminWasteRecords } from './wasteClient';
+
+export type OrderEmailEvent =
+  | 'payment_pending'
+  | 'received'
+  | 'preparing'
+  | 'ready'
+  | 'collected'
+  | 'cancelled';
 
 const BOOTSTRAP_ADMIN_EMAILS = new Set([
   'adityatripathi8989@gmail.com',
@@ -1445,7 +1454,7 @@ export function formatOrderBillText(
 export async function triggerOrderNotification(params: {
   idToken: string | null;
   order: OrderRecord;
-  event: 'payment_pending' | 'received' | 'ready' | 'collected' | 'cancelled';
+  event: OrderEmailEvent;
   language: Language;
   fallbackEmail?: string | null;
   fallbackCampusId?: string | null;
@@ -1908,6 +1917,118 @@ export async function exportOrdersCsvString(
 ): Promise<string> {
   const rows = await fetchOrdersExportRows(users, idToken);
   return `\uFEFF${rows.map((row) => row.map(csvEscape).join(',')).join('\r\n')}`;
+}
+
+export function subscribeAllWasteRecords(
+  onData: (records: WasteRecord[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const path = 'waste_records';
+  const q = query(collection(db, 'waste_records'), limit(300));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const mapped = snapshot.docs
+        .map((d) => mapWasteDoc(d.id, d.data()))
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+      onData(mapped);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped);
+      }
+    }
+  );
+}
+
+export async function buildCombinedWasteExportRows(
+  idToken: string | null
+): Promise<Array<Array<string | number>>> {
+  const [{ records: serverRecords }, firestoreSnap] = await Promise.all([
+    idToken
+      ? fetchAdminWasteRecords(idToken, { period: 'all' }).catch(() => ({ records: [] }))
+      : Promise.resolve({ records: [] }),
+    getDocs(query(collection(db, 'waste_records'), limit(500))).catch(() => null),
+  ]);
+
+  const header = [
+    'Record ID',
+    'Source',
+    'Date',
+    'Canteen / Dish',
+    'Category / Reason',
+    'Quantity',
+    'Unit',
+    'Location / Logged By',
+    'Status',
+    'Collector',
+    'Pickup Date',
+    'Scheduled Time',
+    'Collected Qty',
+    'Remarks / Verified By',
+  ];
+
+  const rows: Array<{ sortMs: number; cells: Array<string | number> }> = [];
+
+  for (const rec of serverRecords) {
+    const sortMs = Date.parse(rec.updated_at || rec.created_at || rec.record_date) || 0;
+    rows.push({
+      sortMs,
+      cells: [
+        rec.request_code || rec.id,
+        'Pickup Request',
+        rec.record_date,
+        rec.canteen_name,
+        rec.waste_type,
+        rec.quantity,
+        rec.unit,
+        rec.pickup_location,
+        rec.status,
+        rec.collector_name || '',
+        rec.pickup_date || '',
+        rec.scheduled_time || '',
+        rec.collected_quantity ?? '',
+        [
+          rec.collector_remarks || rec.description || '',
+          rec.verified_by ? `Verified: ${rec.verified_by}` : '',
+        ]
+          .filter(Boolean)
+          .join(' | '),
+      ],
+    });
+  }
+
+  if (firestoreSnap) {
+    for (const docSnap of firestoreSnap.docs) {
+      const data = docSnap.data();
+      const createdIso = timestampToIso(data.createdAt);
+      const sortMs = Date.parse(createdIso) || 0;
+      rows.push({
+        sortMs,
+        cells: [
+          docSnap.id,
+          'Kitchen Daily Log',
+          String(data.waste_date ?? createdIso.slice(0, 10)),
+          String(data.name_en ?? ''),
+          String(data.reason ?? 'other'),
+          Number(data.quantity ?? 0),
+          'portions',
+          String(data.logged_by_name ?? 'Kitchen Staff'),
+          'logged',
+          '',
+          '',
+          formatExportDateTime(createdIso),
+          '',
+          String(data.name_hi ?? ''),
+        ],
+      });
+    }
+  }
+
+  rows.sort((a, b) => b.sortMs - a.sortMs);
+  return [header, ...rows.map((r) => r.cells)];
 }
 
 export async function exportWasteCsvString(): Promise<string> {

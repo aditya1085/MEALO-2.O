@@ -311,7 +311,10 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
         return next;
       });
 
-      if (targetOrder && (nextStatus === 'ready' || nextStatus === 'collected')) {
+      if (
+        targetOrder &&
+        (nextStatus === 'preparing' || nextStatus === 'ready' || nextStatus === 'collected')
+      ) {
         void getIdToken().then((idToken) =>
           triggerOrderNotification({
             idToken,

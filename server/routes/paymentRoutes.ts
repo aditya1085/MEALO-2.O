@@ -368,12 +368,16 @@ paymentRouter.post(
     }
 
     const emailConfigured = isMailerConfigured();
+    const targetEmail = (row.notify_email || caller.email || '').trim().toLowerCase();
+    if (!row.notify_email && targetEmail) {
+      db.prepare(`UPDATE pending_orders SET notify_email = ? WHERE id = ?`).run(targetEmail, row.id);
+    }
     let emailSent = false;
-    if (row.notify_email && emailConfigured) {
-      const claimed = claimOrderEmailDispatch(row.order_number, 'received', row.notify_email);
+    if (targetEmail && emailConfigured) {
+      const claimed = claimOrderEmailDispatch(row.order_number, 'received', targetEmail, 'smtp');
       if (claimed) {
         const emailRes = await sendOrderNotificationEmail({
-          to: row.notify_email,
+          to: targetEmail,
           event: 'received',
           orderId: row.id,
           orderNumber: row.order_number,

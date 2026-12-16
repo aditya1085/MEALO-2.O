@@ -13,7 +13,9 @@ import {
   setServerMenuItemAvailability,
   type ServerMenuItemType,
 } from '../menuAvailabilityStore.ts';
+import { isMailerConfigured } from '../mailer.ts';
 import { fetchCallerFirestoreRole } from '../paymentStore.ts';
+import { getWorkspaceSettings, saveWorkspaceSettings } from '../wasteStore.ts';
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -195,5 +197,84 @@ adminRouter.post(
 
     const count = bulkSyncServerMenuAvailability(normalized, req.firebaseUser?.uid || 'admin');
     res.json({ ok: true, synced: count });
+  })
+);
+
+// Admin-only non-secret Workspace settings (linked spreadsheet ID/title/URL, auto-sync & Gmail auto-confirmation flags).
+adminRouter.get(
+  '/workspace-settings',
+  requireFirebaseVerifiedUser,
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const role = await fetchCallerFirestoreRole(req);
+    if (role !== 'admin') {
+      res.status(403).json({ error: 'admin_only' });
+      return;
+    }
+
+    res.json({
+      settings: getWorkspaceSettings(),
+      emailConfigured: isMailerConfigured(),
+    });
+  })
+);
+
+adminRouter.put(
+  '/workspace-settings',
+  requireFirebaseVerifiedUser,
+  asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const role = await fetchCallerFirestoreRole(req);
+    if (role !== 'admin') {
+      res.status(403).json({ error: 'admin_only' });
+      return;
+    }
+
+    const body = (req.body as Record<string, unknown>) ?? {};
+    const updates: Parameters<typeof saveWorkspaceSettings>[0] = {};
+
+    if (typeof body.spreadsheetId === 'string') {
+      const cleaned = body.spreadsheetId.trim();
+      if (cleaned && !SAFE_ID_RE.test(cleaned)) {
+        res.status(400).json({ error: 'invalid_spreadsheet_id' });
+        return;
+      }
+      updates.spreadsheetId = cleaned;
+    }
+    if (typeof body.spreadsheetTitle === 'string') {
+      updates.spreadsheetTitle = body.spreadsheetTitle.trim().slice(0, 150);
+    }
+    if (typeof body.spreadsheetUrl === 'string') {
+      const rawUrl = body.spreadsheetUrl.trim();
+      if (rawUrl) {
+        try {
+          const parsed = new URL(rawUrl);
+          if (parsed.protocol !== 'https:' || parsed.hostname !== 'docs.google.com') {
+            res.status(400).json({ error: 'invalid_spreadsheet_url' });
+            return;
+          }
+          updates.spreadsheetUrl = parsed.toString().slice(0, 400);
+        } catch {
+          res.status(400).json({ error: 'invalid_spreadsheet_url' });
+          return;
+        }
+      } else {
+        updates.spreadsheetUrl = '';
+      }
+    }
+    if (typeof body.sheetsAutoSync === 'boolean') {
+      updates.sheetsAutoSync = body.sheetsAutoSync;
+    }
+    if (typeof body.gmailAutoOrderEmail === 'boolean') {
+      updates.gmailAutoOrderEmail = body.gmailAutoOrderEmail;
+    }
+    if (typeof body.lastSheetsSyncAt === 'string') {
+      updates.lastSheetsSyncAt = body.lastSheetsSyncAt.trim().slice(0, 40);
+    }
+
+    const settings = saveWorkspaceSettings(updates);
+    res.json({
+      ok: true,
+      settings,
+      emailConfigured: isMailerConfigured(),
+    });
   })
 );

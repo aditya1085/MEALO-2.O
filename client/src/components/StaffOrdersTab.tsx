@@ -14,7 +14,13 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { useLanguage } from '../context/LanguageContext';
 import { getPaymentMethodText } from '../lib/firestoreApi';
-import type { OrderRecord, OrderStatus } from '../lib/types';
+import type {
+  KitchenBatchSummary,
+  OrderQueueInsight,
+  OrderRecord,
+  OrderRefundRecord,
+  OrderStatus,
+} from '../lib/types';
 import { FoodImage } from './FoodImage';
 
 type QueueTab = 'unpaid' | 'new' | 'preparing' | 'ready' | 'done';
@@ -30,6 +36,9 @@ interface StaffOrdersTabProps {
   title?: string;
   helper?: string;
   portalMode?: 'staff' | 'admin';
+  insightsByOrderNumber?: Record<string, OrderQueueInsight>;
+  kitchenBatches?: KitchenBatchSummary[];
+  refundsByOrderNumber?: Record<string, OrderRefundRecord>;
   onRefresh: () => void;
   onConfirmPayment: (order: OrderRecord) => void;
   onAdvanceOrder: (orderId: string, currentStatus: OrderStatus) => void;
@@ -95,6 +104,9 @@ export function StaffOrdersTab({
   title,
   helper,
   portalMode = 'staff',
+  insightsByOrderNumber,
+  kitchenBatches,
+  refundsByOrderNumber,
   onRefresh,
   onConfirmPayment,
   onAdvanceOrder,
@@ -132,9 +144,20 @@ export function StaffOrdersTab({
       }
     }
 
+    const compareFifo = (a: OrderRecord, b: OrderRecord): number => {
+      const seqA = insightsByOrderNumber?.[a.order_number]?.fifoSeq;
+      const seqB = insightsByOrderNumber?.[b.order_number]?.fifoSeq;
+      if (typeof seqA === 'number' && typeof seqB === 'number' && seqA !== seqB) {
+        return seqA - seqB;
+      }
+      return parseSqliteUtcMs(a.created_at) - parseSqliteUtcMs(b.created_at);
+    };
+
+    newOrders.sort(compareFifo);
+    preparingOrders.sort(compareFifo);
     doneOrders.reverse();
     return { unpaidOrders, newOrders, preparingOrders, readyOrders, doneOrders };
-  }, [orders]);
+  }, [orders, insightsByOrderNumber]);
 
   useEffect(() => {
     if (hasPickedTab) return;
@@ -253,6 +276,36 @@ export function StaffOrdersTab({
         </div>
       )}
 
+      {(() => {
+        const activeBatches = (kitchenBatches ?? []).filter((b) => b.orderNumbers.length > 0);
+        if (
+          (activeQueueTab !== 'new' && activeQueueTab !== 'preparing') ||
+          activeBatches.length === 0
+        ) {
+          return null;
+        }
+        const multiOrderBatches = activeBatches.filter((b) => b.orderNumbers.length >= 2);
+        const batchesToShow = (multiOrderBatches.length > 0 ? multiOrderBatches : activeBatches).slice(
+          0,
+          4
+        );
+        return (
+          <div className="rounded-2xl border border-[#E4DDD0] bg-[#FAF7F0] px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[#1B243B]">
+            <span className="font-bold text-[#17378C] shrink-0">{t('batchGroupTitle')}:</span>
+            {batchesToShow.map((batch) => (
+              <span key={batch.batchId} className="inline-flex items-center gap-1 tabular-nums">
+                <span className="font-semibold">
+                  {language === 'hi' ? batch.itemNameHi : batch.itemNameEn} × {batch.totalQuantity}
+                </span>
+                <span className="text-[#5A6275]">
+                  ({batch.orderNumbers.length}) · ~{batch.estimatedBatchMinutes}m
+                </span>
+              </span>
+            ))}
+          </div>
+        );
+      })()}
+
       {isLoading && orders.length === 0 ? (
         <div className="space-y-3">
           <div className="h-40 bg-white border border-[#E4DDD0] rounded-3xl animate-pulse" />
@@ -266,6 +319,8 @@ export function StaffOrdersTab({
         <div className="space-y-4">
           {visibleOrders.map((order) => {
             const elapsedMin = Math.max(0, Math.floor((nowMs - parseSqliteUtcMs(order.created_at)) / 60000));
+            const insight = insightsByOrderNumber?.[order.order_number];
+            const refund = refundsByOrderNumber?.[order.order_number];
             const isPendingPayment = order.status === 'pending_payment';
             const isActiveOrder =
               isPendingPayment ||
@@ -349,6 +404,13 @@ export function StaffOrdersTab({
                           · {t('campusIdLabel')}: <strong className="text-[#17378C]">{order.campus_id}</strong>
                         </span>
                       )}
+                      {isActiveOrder && insight && insight.fifoPosition > 0 && (
+                        <span className="font-semibold text-[#17378C]">
+                          · {t('fifoLabel')} #{insight.fifoPosition}
+                          {insight.etaMinutes > 0 ? ` · ETA ~${insight.etaMinutes}m` : ''}
+                          {insight.batchId ? ` · ${insight.batchId}` : ''}
+                        </span>
+                      )}
                     </div>
 
                     <div
@@ -382,6 +444,18 @@ export function StaffOrdersTab({
                   <div className="rounded-2xl bg-[#FFF3D6] border border-[#E5A11E]/50 px-3.5 py-2.5 flex items-start gap-2 text-xs font-semibold text-[#9A630A]">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                     <span>{t('staffUnpaidWarning')}</span>
+                  </div>
+                )}
+
+                {order.status === 'cancelled' && refund && refund.refund_amount > 0 && (
+                  <div className="rounded-2xl bg-[#EEF6F2] border border-[#1B6B4A]/30 px-3.5 py-2 text-xs font-semibold text-[#14583B] flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                    <span>
+                      {t('refundProcessedLabel')}: ₹{refund.refund_amount} ·{' '}
+                      {refund.refund_channel === 'upi_reversal'
+                        ? t('refundChannelUpi')
+                        : t('refundChannelCounter')}
+                    </span>
+                    <span className="opacity-85">{refund.refund_ref}</span>
                   </div>
                 )}
 

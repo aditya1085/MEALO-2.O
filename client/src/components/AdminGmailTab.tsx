@@ -78,7 +78,7 @@ type PendingGmailAction =
       markAsRead: boolean;
     }
   | {
-      kind: 'enable_auto_email';
+      kind: 'disable_auto_email';
     };
 
 const EMAIL_BASIC_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -168,6 +168,7 @@ export function AdminGmailTab({ users, orders, tickets, merchant }: AdminGmailTa
 
   const [pendingAction, setPendingAction] = useState<PendingGmailAction | null>(null);
   const [isExecutingAction, setIsExecutingAction] = useState(false);
+  const [isTogglingAutoEmail, setIsTogglingAutoEmail] = useState(false);
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [suggestNewTab, setSuggestNewTab] = useState(false);
@@ -365,15 +366,18 @@ export function AdminGmailTab({ users, orders, tickets, merchant }: AdminGmailTa
     setErrorMessage(null);
     setSuccessMessage(null);
     if (isAutoOrderEmailOn) {
-      try {
-        await setGmailAutoOrderEmailEnabled(false);
-        setSuccessMessage(t('gmailAutoOrderDisabledNotice'));
-      } catch {
-        setErrorMessage(t('errorGeneric'));
-      }
+      setPendingAction({ kind: 'disable_auto_email' });
       return;
     }
-    setPendingAction({ kind: 'enable_auto_email' });
+    setIsTogglingAutoEmail(true);
+    try {
+      await setGmailAutoOrderEmailEnabled(true);
+      setSuccessMessage(t('gmailAutoOrderEnabledNotice'));
+    } catch {
+      setErrorMessage(t('errorGeneric'));
+    } finally {
+      setIsTogglingAutoEmail(false);
+    }
   }
 
   async function handleConfirmPendingAction() {
@@ -420,9 +424,9 @@ export function AdminGmailTab({ users, orders, tickets, merchant }: AdminGmailTa
         setSuccessMessage(
           pendingAction.markAsRead ? t('gmailMarkedReadNotice') : t('gmailMarkedUnreadNotice')
         );
-      } else if (pendingAction.kind === 'enable_auto_email') {
-        await setGmailAutoOrderEmailEnabled(true);
-        setSuccessMessage(t('gmailAutoOrderEnabledNotice'));
+      } else if (pendingAction.kind === 'disable_auto_email') {
+        await setGmailAutoOrderEmailEnabled(false);
+        setSuccessMessage(t('gmailAutoOrderDisabledNotice'));
       }
 
       setPendingAction(null);
@@ -447,8 +451,6 @@ export function AdminGmailTab({ users, orders, tickets, merchant }: AdminGmailTa
     { id: 'STARRED', label: t('gmailFolderStarred'), icon: Star },
     { id: 'ALL', label: t('gmailFolderAll'), icon: MailOpen },
   ];
-
-  const isConnected = hasWorkspaceToken && Boolean(gmailProfile);
 
   return (
     <div className="space-y-6">
@@ -555,8 +557,70 @@ export function AdminGmailTab({ users, orders, tickets, merchant }: AdminGmailTa
         </div>
       )}
 
+      {/* Persistent Auto-Send Order Confirmation Emails Panel (always reflects saved ON/OFF state) */}
+      <div
+        className={`rounded-3xl border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+          isAutoOrderEmailOn
+            ? 'bg-[#EEF8F2] border-[#BFE2CE]'
+            : 'bg-white border-[#E4DDD0]'
+        }`}
+      >
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <Sparkles
+              className={`w-4 h-4 ${isAutoOrderEmailOn ? 'text-[#1B6B4A]' : 'text-[#17378C]'}`}
+              aria-hidden="true"
+            />
+            <span className="text-sm font-bold text-[#17378C]">
+              {t('gmailAutoOrderTitle')}
+            </span>
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                isAutoOrderEmailOn
+                  ? 'bg-[#1B6B4A] text-white'
+                  : 'bg-[#E4DDD0] text-[#454D5E]'
+              }`}
+            >
+              {isAutoOrderEmailOn ? t('toggleOn') : t('toggleOff')}
+            </span>
+            {emailConfigured && (
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#EEF3FF] text-[#17378C]">
+                {t('gmailServerSmtpActiveBadge')}
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-[#454D5E] leading-relaxed max-w-2xl">
+            {t('gmailAutoOrderDesc')}
+          </p>
+          {isAutoOrderEmailOn && !hasWorkspaceToken && (
+            <p className="text-[11px] font-semibold text-[#17378C]">
+              {t('gmailAutoNeedsReconnectNote')}
+            </p>
+          )}
+          {totalGmailConfirmationsSent > 0 && (
+            <p className="text-[11px] font-semibold text-[#1B6B4A] tabular-nums">
+              {t('gmailAutoSentCountLabel')}: {totalGmailConfirmationsSent}
+            </p>
+          )}
+        </div>
+
+        <button
+          type="button"
+          disabled={isTogglingAutoEmail}
+          onClick={() => void handleToggleAutoOrderEmail()}
+          className={`shrink-0 inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 ${
+            isAutoOrderEmailOn
+              ? 'bg-white border border-[#BFE2CE] text-[#9B2C20] hover:bg-[#FDF2F0]'
+              : 'bg-[#1B6B4A] hover:bg-[#15563B] text-white'
+          }`}
+        >
+          {isTogglingAutoEmail && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+          {isAutoOrderEmailOn ? t('gmailDisableAutoOrderBtn') : t('gmailEnableAutoOrderBtn')}
+        </button>
+      </div>
+
       {/* Not Connected Gate */}
-      {!hasWorkspaceToken || (!isConnected && !isLoadingMailbox) ? (
+      {!hasWorkspaceToken ? (
         <div className="bg-white border border-[#E4DDD0] rounded-3xl p-8 max-w-2xl">
           <div className="w-12 h-12 rounded-2xl bg-[#FDF2F0] text-[#C03B2B] flex items-center justify-center mb-4">
             <Mail className="w-6 h-6" aria-hidden="true" />
@@ -567,7 +631,7 @@ export function AdminGmailTab({ users, orders, tickets, merchant }: AdminGmailTa
           <div className="mt-6 flex flex-wrap items-center gap-3">
             <button
               type="button"
-              onClick={() => void handleConnectGmail(hasWorkspaceToken)}
+              onClick={() => void handleConnectGmail(false)}
               disabled={isConnectingWorkspace}
               className="inline-flex items-center gap-3 bg-white hover:bg-[#F8F9FA] active:bg-[#F1F3F4] text-[#1F1F1F] border border-[#747775] rounded-full px-5 h-11 text-sm font-medium shadow-xs transition-colors cursor-pointer disabled:opacity-60"
             >
@@ -610,60 +674,6 @@ export function AdminGmailTab({ users, orders, tickets, merchant }: AdminGmailTa
         </div>
       ) : (
         <div className="space-y-4">
-          {/* Auto-Send Order Confirmation Emails Panel */}
-          <div
-            className={`rounded-3xl border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-              isAutoOrderEmailOn
-                ? 'bg-[#EEF8F2] border-[#BFE2CE]'
-                : 'bg-white border-[#E4DDD0]'
-            }`}
-          >
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <Sparkles
-                  className={`w-4 h-4 ${isAutoOrderEmailOn ? 'text-[#1B6B4A]' : 'text-[#17378C]'}`}
-                  aria-hidden="true"
-                />
-                <span className="text-sm font-bold text-[#17378C]">
-                  {t('gmailAutoOrderTitle')}
-                </span>
-                <span
-                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                    isAutoOrderEmailOn
-                      ? 'bg-[#1B6B4A] text-white'
-                      : 'bg-[#E4DDD0] text-[#454D5E]'
-                  }`}
-                >
-                  {isAutoOrderEmailOn ? t('toggleOn') : t('toggleOff')}
-                </span>
-                {emailConfigured && (
-                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#EEF3FF] text-[#17378C]">
-                    {t('gmailServerSmtpActiveBadge')}
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-[#454D5E] leading-relaxed max-w-2xl">
-                {t('gmailAutoOrderDesc')}
-              </p>
-              {totalGmailConfirmationsSent > 0 && (
-                <p className="text-[11px] font-semibold text-[#1B6B4A] tabular-nums">
-                  {t('gmailAutoSentCountLabel')}: {totalGmailConfirmationsSent}
-                </p>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => void handleToggleAutoOrderEmail()}
-              className={`shrink-0 px-4 py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
-                isAutoOrderEmailOn
-                  ? 'bg-white border border-[#BFE2CE] text-[#9B2C20] hover:bg-[#FDF2F0]'
-                  : 'bg-[#1B6B4A] hover:bg-[#15563B] text-white'
-              }`}
-            >
-              {isAutoOrderEmailOn ? t('gmailDisableAutoOrderBtn') : t('gmailEnableAutoOrderBtn')}
-            </button>
-          </div>
 
           {/* Toolbar: Compose + Folders + Search */}
           <div className="bg-white border border-[#E4DDD0] rounded-3xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -1158,7 +1168,7 @@ export function AdminGmailTab({ users, orders, tickets, merchant }: AdminGmailTa
               <div className="flex items-center gap-2.5">
                 <div
                   className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
-                    pendingAction.kind === 'trash'
+                    pendingAction.kind === 'trash' || pendingAction.kind === 'disable_auto_email'
                       ? 'bg-[#FDF2F0] text-[#C03B2B]'
                       : 'bg-[#FFF6E5] text-[#B77911]'
                   }`}
@@ -1172,8 +1182,8 @@ export function AdminGmailTab({ users, orders, tickets, merchant }: AdminGmailTa
                       ? t('gmailConfirmDraftTitle')
                       : pendingAction.kind === 'trash'
                         ? t('gmailConfirmTrashTitle')
-                        : pendingAction.kind === 'enable_auto_email'
-                          ? t('gmailConfirmAutoOrderTitle')
+                        : pendingAction.kind === 'disable_auto_email'
+                          ? t('gmailConfirmDisableAutoOrderTitle')
                           : t('gmailConfirmReadTitle')}
                 </h2>
               </div>
@@ -1194,8 +1204,8 @@ export function AdminGmailTab({ users, orders, tickets, merchant }: AdminGmailTa
                   ? t('gmailConfirmDraftBody')
                   : pendingAction.kind === 'trash'
                     ? t('gmailConfirmTrashBody')
-                    : pendingAction.kind === 'enable_auto_email'
-                      ? t('gmailConfirmAutoOrderBody')
+                    : pendingAction.kind === 'disable_auto_email'
+                      ? t('gmailConfirmDisableAutoOrderBody')
                       : pendingAction.markAsRead
                         ? t('gmailConfirmMarkReadBody')
                         : t('gmailConfirmMarkUnreadBody')}
@@ -1280,7 +1290,7 @@ export function AdminGmailTab({ users, orders, tickets, merchant }: AdminGmailTa
                 onClick={() => void handleConfirmPendingAction()}
                 disabled={isExecutingAction}
                 className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold text-white transition-colors cursor-pointer disabled:opacity-60 ${
-                  pendingAction.kind === 'trash'
+                  pendingAction.kind === 'trash' || pendingAction.kind === 'disable_auto_email'
                     ? 'bg-[#C03B2B] hover:bg-[#9E2E21]'
                     : 'bg-[#1B6B4A] hover:bg-[#15563B]'
                 }`}
@@ -1294,7 +1304,9 @@ export function AdminGmailTab({ users, orders, tickets, merchant }: AdminGmailTa
                       ? t('gmailConfirmDraftBtn')
                       : pendingAction.kind === 'trash'
                         ? t('gmailConfirmTrashBtn')
-                        : t('gmailConfirmProceedBtn')}
+                        : pendingAction.kind === 'disable_auto_email'
+                          ? t('gmailConfirmDisableAutoOrderBtn')
+                          : t('gmailConfirmProceedBtn')}
               </button>
             </div>
           </div>

@@ -1,7 +1,7 @@
 // AI-assisted draft - reviewed by team
 // Admin reports dashboard with date filter, status breakdown, top 5 items, waste summary, 7-day bar chart, and CSV export.
 
-import { AlertCircle, Calendar, ClipboardCheck, Download, ExternalLink, FolderOpen, X } from 'lucide-react';
+import { AlertCircle, Calendar, Download, ExternalLink, FolderOpen, X } from 'lucide-react';
 import { useState } from 'react';
 import { useLanguage } from '../context/LanguageContext';
 import type { PickedDriveFile } from '../lib/googlePicker';
@@ -20,8 +20,6 @@ interface AdminDashboardTabProps {
   onDateChange: (nextDate: string) => void;
   onResetToday: () => void;
   onExportCsv: (kind: 'orders' | 'waste') => Promise<void>;
-  openOrdersCount?: number;
-  onOpenOrders?: () => void;
 }
 
 const STATUS_ROWS: Array<{
@@ -66,8 +64,6 @@ export function AdminDashboardTab({
   onDateChange,
   onResetToday,
   onExportCsv,
-  openOrdersCount = 0,
-  onOpenOrders,
 }: AdminDashboardTabProps) {
   const { language, t } = useLanguage();
   const [exportingKind, setExportingKind] = useState<'orders' | 'waste' | null>(null);
@@ -226,20 +222,6 @@ export function AdminDashboardTab({
             <section className="lg:col-span-2 bg-white border border-[#E4DDD0] rounded-3xl p-5 sm:p-6">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                 <h2 className="text-sm font-bold text-[#17378C]">{t('cardOrdersByStatus')}</h2>
-                {onOpenOrders && (
-                  <button
-                    type="button"
-                    onClick={onOpenOrders}
-                    className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-[#1B6B4A] hover:bg-[#15563B] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <ClipboardCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>
-                      {openOrdersCount > 0
-                        ? `${t('adminOpenOrdersQueue')} (${openOrdersCount})`
-                        : t('adminOpenOrdersQueue')}
-                    </span>
-                  </button>
-                )}
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
                 {STATUS_ROWS.map((item) => (

@@ -40,7 +40,7 @@ interface SignupDefaults {
   name: string;
   campusId: string;
   preferredLanguage: Language;
-  role?: 'student' | 'waste_collector';
+  role?: 'student' | 'staff' | 'waste_collector';
   phone?: string;
   zone?: string;
 }
@@ -87,7 +87,8 @@ interface AuthContextValue {
   authReady: boolean;
   pendingVerificationEmail: string | null;
   loginWithGoogle: (options?: {
-    role?: 'student' | 'waste_collector';
+    role?: 'student' | 'staff' | 'waste_collector';
+    campusId?: string;
     phone?: string;
     zone?: string;
     requestWorkspace?: boolean;
@@ -99,12 +100,13 @@ interface AuthContextValue {
     email: string;
     password: string;
     preferredLanguage: Language;
-    role?: 'student' | 'waste_collector';
+    role?: 'student' | 'staff' | 'waste_collector';
     phone?: string;
     zone?: string;
   }) => Promise<void>;
   resendVerification: () => Promise<void>;
   refreshVerification: () => Promise<boolean>;
+  refreshProfile: () => Promise<AuthUser | null>;
   sendPasswordReset: (email: string) => Promise<void>;
   updateCampusId: (campusId: string) => Promise<void>;
   updateContactDetails: (updates: { campusId?: string }) => Promise<void>;
@@ -216,7 +218,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const loginWithGoogle = useCallback(
     async (options?: {
-      role?: 'student' | 'waste_collector';
+      role?: 'student' | 'staff' | 'waste_collector';
+      campusId?: string;
       phone?: string;
       zone?: string;
       requestWorkspace?: boolean;
@@ -229,6 +232,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           role: 'waste_collector',
           phone: (options.phone || '').trim().slice(0, 24),
           zone: (options.zone || '').trim().slice(0, 80),
+        };
+      } else if (options?.role === 'staff') {
+        pendingDefaultsRef.current = {
+          name: '',
+          campusId: (options.campusId || '').trim().toUpperCase(),
+          preferredLanguage: languageRef.current,
+          role: 'staff',
         };
       } else {
         pendingDefaultsRef.current = undefined;
@@ -328,19 +338,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       email: string;
       password: string;
       preferredLanguage: Language;
-      role?: 'student' | 'waste_collector';
+      role?: 'student' | 'staff' | 'waste_collector';
       phone?: string;
       zone?: string;
     }) => {
       const trimmedName = params.name.trim();
       const normalizedCampus = (params.campusId || '').trim().toUpperCase();
       const normalizedEmail = params.email.trim().toLowerCase();
+      const resolvedRole: 'student' | 'staff' | 'waste_collector' =
+        params.role === 'staff'
+          ? 'staff'
+          : params.role === 'waste_collector'
+            ? 'waste_collector'
+            : 'student';
       const defaults: SignupDefaults = {
         email: normalizedEmail,
         name: trimmedName,
         campusId: normalizedCampus,
         preferredLanguage: params.preferredLanguage,
-        role: params.role === 'waste_collector' ? 'waste_collector' : 'student',
+        role: resolvedRole,
         phone: (params.phone || '').trim().slice(0, 24),
         zone: (params.zone || '').trim().slice(0, 80),
       };
@@ -380,6 +396,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await syncVerifiedUser(current);
     return true;
   }, [syncVerifiedUser]);
+
+  const refreshProfile = useCallback(async (): Promise<AuthUser | null> => {
+    const current = auth.currentUser;
+    if (!current || !current.emailVerified) return null;
+    await current.getIdToken(true);
+    const updated = await ensureUserProfile(current);
+    setUser(updated);
+    return updated;
+  }, []);
 
   const sendPasswordReset = useCallback(async (email: string) => {
     await sendPasswordResetEmail(auth, email.trim().toLowerCase());
@@ -457,6 +482,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         signupWithEmail,
         resendVerification,
         refreshVerification,
+        refreshProfile,
         sendPasswordReset,
         updateCampusId,
         updateContactDetails,

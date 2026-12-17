@@ -8,6 +8,10 @@ import multer from 'multer';
 import sharp from 'sharp';
 import { db } from '../../db/database.ts';
 import { asyncHandler } from '../asyncHandler.ts';
+import { appendAuditLog } from '../engine/auditLogger.ts';
+import { enqueueDomainEventInTx, scheduleEventBusDispatch } from '../engine/eventBus.ts';
+import { extractIdempotencyKey, IdempotencyError, runAtomicWithIdempotency } from '../engine/idempotency.ts';
+import { getRefundSummaryTotals, upsertOrderExecutionInTx } from '../engine/orderWorkflowService.ts';
 import { requireFirebaseVerifiedUser, type AuthenticatedRequest } from '../firebaseAuth.ts';
 import { buildTrackOrderUrl, isMailerConfigured, sendOrderNotificationEmail } from '../mailer.ts';
 import { validateOrderItemsServerAvailability } from '../menuAvailabilityStore.ts';
@@ -256,15 +260,16 @@ paymentRouter.post(
 
     const pendingOrderId =
       typeof body.pendingOrderId === 'string' ? body.pendingOrderId.trim() : '';
-    const utr =
+    const rawUtr =
       typeof body.utr === 'string' ? body.utr.trim().replace(/\s+/g, '').toUpperCase() : '';
+    const hasManualUtr = rawUtr.length > 0;
     const language = body.language === 'hi' ? 'hi' : 'en';
 
     if (!SAFE_ID_RE.test(pendingOrderId)) {
       res.status(400).json({ error: 'invalid_order_id' });
       return;
     }
-    if (!UTR_RE.test(utr)) {
+    if (hasManualUtr && !UTR_RE.test(rawUtr)) {
       res.status(400).json({ error: 'invalid_upi_utr' });
       return;
     }
@@ -305,73 +310,190 @@ paymentRouter.post(
     }
 
     const merchant = getMerchantSettlementAccount();
-    const nowIso = new Date().toISOString();
-
-    const commitUpiTx = db.transaction((): 'ok' | 'utr_already_used' | 'already_processed' => {
-      const duplicateTx = db
-        .prepare(`SELECT id FROM payment_transactions WHERE payment_ref = ? AND status = 'verified' LIMIT 1`)
-        .get(utr);
-      if (duplicateTx) {
-        return 'utr_already_used';
-      }
-
-      const updateRes = db
-        .prepare(
-          `UPDATE pending_orders
-           SET status = 'received',
-               payment_status = 'paid',
-               payment_method = 'upi',
-               payment_ref = ?,
-               updated_at = ?
-           WHERE id = ? AND status = 'pending_payment' AND payment_status = 'pending'`
-        )
-        .run(utr, nowIso, row.id);
-
-      if (updateRes.changes !== 1) {
-        return 'already_processed';
-      }
-
-      const txRecord: PaymentTransactionRow = {
-        id: `tx_${randomUUID().replace(/-/g, '').slice(0, 20)}`,
-        pending_order_id: row.id,
-        confirmed_order_id: '',
-        order_number: row.order_number,
-        user_id: row.user_id,
-        customer_name: row.customer_name,
-        campus_id: row.campus_id,
-        amount: row.total_amount,
-        currency: 'INR',
-        payment_channel: 'upi',
-        payment_method: 'upi',
-        instrument_detail: 'Direct UPI QR',
-        payment_ref: utr,
-        status: 'verified',
-        settled_to_name: merchant.account_holder_name,
-        settled_to_bank: merchant.bank_name,
-        settled_to_account_last4: merchant.account_last4,
-        settled_to_ifsc: merchant.ifsc_code,
-        settled_to_upi: merchant.upi_id,
-        created_at: nowIso,
-      };
-      recordPaymentTransaction(txRecord);
-      return 'ok';
-    });
-
-    const commitOutcome = commitUpiTx.immediate();
-    if (commitOutcome === 'utr_already_used') {
-      res.status(409).json({ error: 'utr_already_used' });
+    if (!UPI_RE.test(merchant.upi_id.trim())) {
+      res.status(409).json({ error: 'merchant_upi_not_configured' });
       return;
     }
-    if (commitOutcome === 'already_processed') {
-      res.status(409).json({ error: 'already_processed' });
+
+    const nowIso = new Date().toISOString();
+    const targetEmail = (row.notify_email || caller.email || '').trim().toLowerCase();
+    const effectiveRef = hasManualUtr
+      ? rawUtr
+      : `UPI-${row.order_number}-${randomBytes(3).toString('hex').toUpperCase()}`;
+
+    let idempotencyKey: string | null = null;
+    try {
+      idempotencyKey = extractIdempotencyKey(req);
+    } catch (err) {
+      if (err instanceof IdempotencyError) {
+        res.status(err.httpStatus).json({ error: err.code, message: err.message });
+        return;
+      }
+      throw err;
+    }
+
+    let outcome;
+    try {
+      outcome = runAtomicWithIdempotency<Record<string, unknown>>({
+        rawKey: idempotencyKey,
+        scope: `upi_confirm:${row.id}`,
+        actorUid: caller.uid,
+        payload: { pendingOrderId: row.id, utr: hasManualUtr ? rawUtr : 'direct_upi' },
+        executeInTx: () => {
+          if (hasManualUtr) {
+            const duplicateTx = db
+              .prepare(
+                `SELECT id FROM payment_transactions WHERE payment_ref = ? AND status = 'verified' LIMIT 1`
+              )
+              .get(effectiveRef);
+            if (duplicateTx) {
+              return { status: 409, body: { error: 'utr_already_used' } };
+            }
+          }
+
+          const updateRes = db
+            .prepare(
+              `UPDATE pending_orders
+               SET status = 'received',
+                   payment_status = 'paid',
+                   payment_method = 'upi',
+                   payment_ref = ?,
+                   notify_email = CASE WHEN notify_email = '' THEN ? ELSE notify_email END,
+                   updated_at = ?
+               WHERE id = ? AND status = 'pending_payment' AND payment_status = 'pending'`
+            )
+            .run(effectiveRef, targetEmail, nowIso, row.id);
+
+          if (updateRes.changes !== 1) {
+            return { status: 409, body: { error: 'already_processed' } };
+          }
+
+          const txRecord: PaymentTransactionRow = {
+            id: `tx_${randomUUID().replace(/-/g, '').slice(0, 20)}`,
+            pending_order_id: row.id,
+            confirmed_order_id: '',
+            order_number: row.order_number,
+            user_id: row.user_id,
+            customer_name: row.customer_name,
+            campus_id: row.campus_id,
+            amount: row.total_amount,
+            currency: 'INR',
+            payment_channel: 'upi',
+            payment_method: 'upi',
+            instrument_detail: hasManualUtr ? 'Direct UPI QR' : 'Direct UPI Instant',
+            payment_ref: effectiveRef,
+            status: 'verified',
+            settled_to_name: merchant.account_holder_name,
+            settled_to_bank: merchant.bank_name,
+            settled_to_account_last4: merchant.account_last4,
+            settled_to_ifsc: merchant.ifsc_code,
+            settled_to_upi: merchant.upi_id,
+            created_at: nowIso,
+          };
+          recordPaymentTransaction(txRecord);
+
+          const { insight } = upsertOrderExecutionInTx({
+            orderId: row.id,
+            pendingOrderId: row.id,
+            orderNumber: row.order_number,
+            userId: row.user_id,
+            customerName: row.customer_name,
+            campusId: row.campus_id,
+            notifyEmail: targetEmail || row.notify_email,
+            orderType: row.order_type,
+            status: 'received',
+            paymentMethod: 'upi',
+            paymentStatus: 'paid',
+            paymentRef: effectiveRef,
+            totalAmount: row.total_amount,
+            orderDate: row.order_date,
+            estimatedPrepMinutes: Number(row.estimated_prep_minutes ?? 0),
+            hasMadeToOrder: Number(row.has_made_to_order ?? 0) === 1,
+            items,
+            createdAt: row.created_at,
+            actorUid: caller.uid,
+            actorRole: role,
+            actorEmail: caller.email || '',
+            ipAddress: req.ip || '',
+            language,
+            emitEvent: false,
+          });
+
+          appendAuditLog({
+            actorUid: caller.uid,
+            actorRole: role,
+            actorEmail: caller.email || '',
+            action: 'payment.upi_confirmed',
+            entityType: 'payment',
+            entityId: txRecord.id,
+            fromState: 'pending_payment',
+            toState: 'received',
+            idempotencyKey: idempotencyKey || '',
+            ipAddress: req.ip || '',
+            metadata: {
+              pendingOrderId: row.id,
+              orderNumber: row.order_number,
+              utr: effectiveRef,
+              autoGeneratedRef: !hasManualUtr,
+              amount: row.total_amount,
+              fifoPosition: insight?.fifoPosition ?? 0,
+              etaMinutes: insight?.etaMinutes ?? 0,
+            },
+            createdAt: nowIso,
+          });
+
+          enqueueDomainEventInTx({
+            eventType: 'order.payment_confirmed',
+            aggregateId: row.id,
+            payload: {
+              orderId: row.id,
+              orderNumber: row.order_number,
+              orderType: row.order_type,
+              customerName: row.customer_name,
+              campusId: row.campus_id,
+              notifyEmail: targetEmail || row.notify_email,
+              paymentMethod: 'upi',
+              paymentStatus: 'paid',
+              paymentRef: effectiveRef,
+              totalAmount: row.total_amount,
+              orderDate: row.order_date,
+              estimatedPrepMinutes: Number(row.estimated_prep_minutes ?? 0),
+              hasMadeToOrder: Number(row.has_made_to_order ?? 0) === 1,
+              language,
+              items,
+            },
+            createdAt: nowIso,
+          });
+
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              paymentRef: effectiveRef,
+              merchant,
+              queueInsight: insight,
+            },
+          };
+        },
+      });
+    } catch (err) {
+      if (err instanceof IdempotencyError) {
+        res.status(err.httpStatus).json({ error: err.code, message: err.message });
+        return;
+      }
+      throw err;
+    }
+
+    if (outcome.status !== 200) {
+      res.status(outcome.status).json(outcome.body);
+      return;
+    }
+    if (outcome.replayed) {
+      res.status(outcome.status).json(outcome.body);
       return;
     }
 
     const emailConfigured = isMailerConfigured();
-    const targetEmail = (row.notify_email || caller.email || '').trim().toLowerCase();
-    if (!row.notify_email && targetEmail) {
-      db.prepare(`UPDATE pending_orders SET notify_email = ? WHERE id = ?`).run(targetEmail, row.id);
-    }
     let emailSent = false;
     if (targetEmail && emailConfigured) {
       const claimed = claimOrderEmailDispatch(row.order_number, 'received', targetEmail, 'smtp');
@@ -386,7 +508,7 @@ paymentRouter.post(
           campusId: row.campus_id,
           paymentMethod: 'upi',
           paymentStatus: 'paid',
-          paymentRef: utr,
+          paymentRef: effectiveRef,
           settledToLabel: `${merchant.account_holder_name} (${merchant.bank_name} •••• ${merchant.account_last4})`,
           totalAmount: row.total_amount,
           orderDate: row.order_date,
@@ -410,11 +532,13 @@ paymentRouter.post(
         emailSent = true;
       }
     }
+    scheduleEventBusDispatch();
 
     res.json({
       ok: true,
-      paymentRef: utr,
+      paymentRef: effectiveRef,
       merchant,
+      queueInsight: outcome.body.queueInsight ?? null,
       delivery: {
         emailSent,
         emailConfigured,
@@ -466,16 +590,36 @@ paymentRouter.get(
       }
     }
 
+    const refundTotals = getRefundSummaryTotals();
+    const totalVerifiedAmount = Math.round((upiTotal + counterTotal) * 100) / 100;
+    const netVerifiedAmount = Math.max(
+      0,
+      Math.round((totalVerifiedAmount - refundTotals.refundedTotal) * 100) / 100
+    );
+
+    const enrichedTransactions = transactions.map((tx) => {
+      const refRow = refundTotals.refundByOrderNumber[tx.order_number];
+      return {
+        ...tx,
+        refund_ref: refRow?.refund_ref ?? null,
+        refund_amount: refRow ? refRow.refund_amount : 0,
+        refund_status: refRow?.status ?? null,
+      };
+    });
+
     res.json({
-      transactions,
+      transactions: enrichedTransactions,
       summary: {
         upiTotal: Math.round(upiTotal * 100) / 100,
         upiCount,
         counterTotal: Math.round(counterTotal * 100) / 100,
         counterCount,
-        totalVerifiedAmount: Math.round((upiTotal + counterTotal) * 100) / 100,
+        totalVerifiedAmount,
         pendingCount: Number(pendingCountRow?.count ?? 0),
         pendingAmount: Math.round(Number(pendingCountRow?.total ?? 0) * 100) / 100,
+        refundedTotal: refundTotals.refundedTotal,
+        refundedCount: refundTotals.refundedCount,
+        netVerifiedAmount,
       },
       merchant: getMerchantSettlementAccount(),
     });

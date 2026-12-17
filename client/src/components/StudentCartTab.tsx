@@ -17,11 +17,14 @@ import {
   UtensilsCrossed,
   Zap,
 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useLanguage } from '../context/LanguageContext';
 import { getPaymentMethodText } from '../lib/firestoreApi';
 import {
+  computeCartLiveEta,
+  computeLiveRemainingFromIso,
   computeOrderPrepSummary,
+  formatClockTime,
   formatOrderEstimatedPrep,
   formatPrepTimeBadge,
   inferMenuItemMeta,
@@ -30,8 +33,10 @@ import type {
   CartLine,
   MerchantSettlementAccount,
   OrderNotificationDelivery,
+  OrderQueueInsight,
   OrderRecord,
   PaymentConfig,
+  QueueLoadSummary,
 } from '../lib/types';
 import { DigitalBillPanel } from './DigitalBillPanel';
 import { FoodImage } from './FoodImage';
@@ -41,6 +46,8 @@ interface StudentCartTabProps {
   cartLines: CartLine[];
   totalAmount: number;
   paymentConfig: PaymentConfig | null;
+  queueLoad?: QueueLoadSummary | null;
+  insightsByOrderNumber?: Record<string, OrderQueueInsight>;
   isPlacing: boolean;
   isConfirmingUpi: boolean;
   errorMessage: string | null;
@@ -118,6 +125,8 @@ export function StudentCartTab({
   cartLines,
   totalAmount,
   paymentConfig,
+  queueLoad = null,
+  insightsByOrderNumber,
   isPlacing,
   isConfirmingUpi,
   errorMessage,
@@ -134,6 +143,14 @@ export function StudentCartTab({
   const { language, t } = useLanguage();
   const [selectedMethod, setSelectedMethod] = useState<'upi' | 'cash_counter'>('upi');
   const [utrInput, setUtrInput] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const upiReady = Boolean(paymentConfig?.upiReady);
   const merchant = paymentConfig?.merchant ?? null;
@@ -149,12 +166,20 @@ export function StudentCartTab({
       quantity: line.quantity,
     }))
   );
+  const totalCartUnits = cartLines.reduce((sum, line) => sum + line.quantity, 0);
+  const cartLiveEta = computeCartLiveEta(
+    cartPrepSummary.estimatedPrepMinutes,
+    cartPrepSummary.hasMadeToOrder,
+    totalCartUnits,
+    queueLoad?.estimatedQueueWaitMinutes ?? 0,
+    nowMs
+  );
 
   function handleUtrSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!activeOrder) return;
     const cleaned = utrInput.trim().replace(UTR_CLEAN_RE, '');
-    if (cleaned.length < 6) return;
+    if (cleaned.length > 0 && cleaned.length < 6) return;
     onConfirmUpiPayment(activeOrder, cleaned);
   }
 
@@ -162,6 +187,7 @@ export function StudentCartTab({
   if (activeOrder && activeOrder.status === 'pending_payment') {
     const isCounterOrder = activeOrder.payment_method === 'cash_counter';
     const cleanUtr = utrInput.trim().replace(UTR_CLEAN_RE, '');
+    const utrInvalidPartial = cleanUtr.length > 0 && cleanUtr.length < 6;
 
     return (
       <div key="payment-pending" className="space-y-6 mealo-page-fade">
@@ -173,7 +199,7 @@ export function StudentCartTab({
             <div>
               <h1 className="text-2xl font-bold text-[#1B243B]">{t('paymentPendingTitle')}</h1>
               <p className="text-sm text-[#5A6275] mt-1">
-                {isCounterOrder ? t('paymentCashCounterPendingTitle') : t('paymentPendingHelper')}
+                {isCounterOrder ? t('paymentCashCounterPendingTitle') : t('upiInstantConfirmHint')}
               </p>
             </div>
           </div>
@@ -196,7 +222,7 @@ export function StudentCartTab({
             </div>
           </div>
 
-          {/* Estimated Preparation Time banner */}
+          {/* Estimated Preparation Time banner with Live Clock Target */}
           {(() => {
             const fallbackPrep = computeOrderPrepSummary(activeOrder.items);
             const hasMade = activeOrder.has_made_to_order ?? fallbackPrep.hasMadeToOrder;
@@ -204,6 +230,14 @@ export function StudentCartTab({
               typeof activeOrder.estimated_prep_minutes === 'number'
                 ? activeOrder.estimated_prep_minutes
                 : fallbackPrep.estimatedPrepMinutes;
+            const activeUnits = activeOrder.items.reduce((s, l) => s + l.quantity, 0);
+            const projected = computeCartLiveEta(
+              estMins,
+              hasMade,
+              activeUnits,
+              queueLoad?.estimatedQueueWaitMinutes ?? 0,
+              nowMs
+            );
             return (
               <div
                 className={`rounded-2xl border px-4 py-3 flex items-start gap-2.5 text-xs ${
@@ -214,13 +248,16 @@ export function StudentCartTab({
               >
                 <Clock className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
-                  <p className="font-bold text-sm">
-                    {t('estimatedOrderPrepLabel')}:{' '}
-                    <span className="tabular-nums">
-                      {formatOrderEstimatedPrep(estMins, hasMade, language)}
-                    </span>
+                  <p className="font-bold text-sm tabular-nums">
+                    {t('etaReadyByPrefix')} ~{formatClockTime(projected.readyAtMs, language)} ·{' '}
+                    {formatOrderEstimatedPrep(projected.totalMinutes, true, language)}
                   </p>
-                  <p className="opacity-85 mt-0.5">{t('prepTimeDisclaimer')}</p>
+                  <p className="opacity-85 mt-0.5">
+                    {queueLoad && queueLoad.activeOrdersCount > 0
+                      ? `${queueLoad.activeOrdersCount} ${t('etaQueueLoadSuffix')} (+${queueLoad.estimatedQueueWaitMinutes} min) · `
+                      : ''}
+                    {t('prepTimeDisclaimer')}
+                  </p>
                 </div>
               </div>
             );
@@ -277,7 +314,7 @@ export function StudentCartTab({
                           {isCounterOrder ? t('upiSwitchPayNowHeading') : t('upiConfirmStepTitle')}
                         </p>
                         <p className="text-xs text-[#5A6275] mt-0.5 leading-relaxed">
-                          {t('upiConfirmStepHelper')}
+                          {t('upiInstantConfirmHint')}
                         </p>
                       </div>
                     </div>
@@ -287,24 +324,22 @@ export function StudentCartTab({
                         htmlFor="checkout-upi-utr"
                         className="block text-xs font-bold text-[#1B243B] mb-1"
                       >
-                        {t('upiUtrInputLabel')}
+                        {t('upiOptionalUtrLabel')}
                       </label>
                       <input
                         id="checkout-upi-utr"
                         type="text"
-                        required
-                        minLength={6}
                         maxLength={35}
                         value={utrInput}
                         onChange={(e) => setUtrInput(e.target.value.replace(UTR_CLEAN_RE, ''))}
-                        placeholder={t('upiUtrPlaceholder')}
+                        placeholder={t('upiOptionalUtrPlaceholder')}
                         className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-white border border-[#E4DDD0] rounded-xl text-[#1B243B] placeholder:text-[#5A6275]/60 focus:outline-none focus:border-[#17378C] tabular-nums"
                       />
                     </div>
 
                     <button
                       type="submit"
-                      disabled={isConfirmingUpi || cleanUtr.length < 6}
+                      disabled={isConfirmingUpi || utrInvalidPartial}
                       className="w-full min-h-[48px] px-5 py-2.5 rounded-full bg-[#1B6B4A] hover:bg-[#15563B] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed"
                     >
                       <ShieldCheck className="w-4 h-4" aria-hidden="true" />
@@ -385,7 +420,7 @@ export function StudentCartTab({
             </div>
           </div>
 
-          {/* Order Confirmation Preparation Time Banner */}
+          {/* Order Confirmation Preparation Time Banner (Clock-Anchored) */}
           {(() => {
             const fallbackPrep = computeOrderPrepSummary(activeOrder.items);
             const hasMade = activeOrder.has_made_to_order ?? fallbackPrep.hasMadeToOrder;
@@ -393,6 +428,14 @@ export function StudentCartTab({
               typeof activeOrder.estimated_prep_minutes === 'number'
                 ? activeOrder.estimated_prep_minutes
                 : fallbackPrep.estimatedPrepMinutes;
+            const insight = insightsByOrderNumber?.[activeOrder.order_number];
+            const liveRem = computeLiveRemainingFromIso(
+              insight?.estimatedReadyAt,
+              insight?.etaMinutes ?? estMins,
+              nowMs
+            );
+            const readyClock = formatClockTime(liveRem.readyAtMs, language);
+
             return (
               <div
                 className={`rounded-2xl border px-4 py-3.5 flex items-start gap-3 ${
@@ -404,12 +447,20 @@ export function StudentCartTab({
                 <Clock className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
                   <p className="text-xs font-bold uppercase tracking-wider opacity-80">
-                    {t('estimatedOrderPrepLabel')}
+                    {t('liveEtaPrefix')}
                   </p>
                   <p className="text-base font-bold tabular-nums mt-0.5">
-                    {formatOrderEstimatedPrep(estMins, hasMade, language)}
+                    {t('etaReadyByPrefix')} ~{readyClock} ·{' '}
+                    {liveRem.remainingMinutes > 0
+                      ? `${liveRem.remainingMinutes} ${t('etaMinLeftSuffix')}`
+                      : t('etaFinishingSoon')}
                   </p>
-                  <p className="text-xs opacity-85 mt-1">{t('prepTimeDisclaimer')}</p>
+                  <p className="text-xs opacity-85 mt-1">
+                    {insight && insight.fifoPosition > 0
+                      ? `${t('queuePositionLabel')} #${insight.fifoPosition} · `
+                      : ''}
+                    {t('prepTimeDisclaimer')}
+                  </p>
                 </div>
               </div>
             );
@@ -691,10 +742,10 @@ export function StudentCartTab({
               <span className="text-2xl font-bold text-[#17378C] tabular-nums">₹{totalAmount}</span>
             </div>
 
-            {/* Estimated Order Preparation Time Card */}
+            {/* Real-Time Clock Estimated Order Preparation Time Card */}
             <div
               className={`rounded-2xl border p-3.5 space-y-1 ${
-                cartPrepSummary.hasMadeToOrder
+                cartPrepSummary.hasMadeToOrder || (queueLoad && queueLoad.estimatedQueueWaitMinutes > 0)
                   ? 'bg-[#FFF9ED] border-[#E5A11E]/50 text-[#8C5308]'
                   : 'bg-[#EEF6F2] border-[#1B6B4A]/25 text-[#14583B]'
               }`}
@@ -702,16 +753,17 @@ export function StudentCartTab({
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-bold">
                   <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>{t('estimatedOrderPrepLabel')}</span>
+                  <span>{t('etaReadyByPrefix')}</span>
                 </span>
                 <span className="text-xs sm:text-sm font-bold tabular-nums text-right">
-                  {formatOrderEstimatedPrep(
-                    cartPrepSummary.estimatedPrepMinutes,
-                    cartPrepSummary.hasMadeToOrder,
-                    language
-                  )}
+                  ~{formatClockTime(cartLiveEta.readyAtMs, language)} ({cartLiveEta.totalMinutes} min)
                 </span>
               </div>
+              {queueLoad && queueLoad.activeOrdersCount > 0 && (
+                <p className="text-[11px] font-semibold tabular-nums">
+                  {queueLoad.activeOrdersCount} {t('etaQueueLoadSuffix')} (+{queueLoad.estimatedQueueWaitMinutes} min)
+                </p>
+              )}
               <p className="text-[11px] opacity-85 leading-snug">{t('prepTimeDisclaimer')}</p>
             </div>
 
@@ -787,7 +839,7 @@ export function StudentCartTab({
 
             <div className="bg-[#FAF7F0] border border-[#E4DDD0] rounded-2xl p-3 flex items-start gap-2 text-xs text-[#5A6275]">
               <ShieldCheck className="w-4 h-4 mt-0.5 text-[#17378C] shrink-0" aria-hidden="true" />
-              <p className="leading-snug">{t('paymentGateNotice')}</p>
+              <p className="leading-snug">{t('upiInstantPayReadyNote')}</p>
             </div>
 
             <button

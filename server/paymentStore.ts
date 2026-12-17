@@ -422,7 +422,7 @@ function getFirebaseConfig(): { projectId: string; databaseId: string } {
   }
 }
 
-export type AppUserRole = 'student' | 'staff' | 'admin' | 'waste_collector';
+export type AppUserRole = 'student' | 'staff' | 'staff_unverified' | 'admin' | 'waste_collector';
 
 export async function fetchCallerFirestoreRole(
   req: AuthenticatedRequest
@@ -450,11 +450,17 @@ export async function fetchCallerFirestoreRole(
     });
     if (!response.ok) return 'student';
     const doc = (await response.json()) as {
-      fields?: { role?: { stringValue?: string } };
+      fields?: {
+        role?: { stringValue?: string };
+        staff_verified?: { booleanValue?: boolean };
+      };
     };
     const role = doc.fields?.role?.stringValue;
-    if (role === 'admin' || role === 'staff' || role === 'waste_collector') {
+    if (role === 'admin' || role === 'waste_collector') {
       return role;
+    }
+    if (role === 'staff') {
+      return doc.fields?.staff_verified?.booleanValue === true ? 'staff' : 'staff_unverified';
     }
     return 'student';
   } catch {

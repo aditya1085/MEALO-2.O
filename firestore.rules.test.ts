@@ -45,8 +45,15 @@ function simulateUserCreate(
     'createdAt',
     'updatedAt',
   ];
+  const allowed = new Set([
+    ...required,
+    'staff_verified',
+    'verification_status',
+    'verified_by',
+    'verified_at',
+  ]);
   const keys = Object.keys(payload);
-  if (!required.every((k) => keys.includes(k)) || keys.length !== required.length) {
+  if (!required.every((k) => keys.includes(k)) || keys.some((k) => !allowed.has(k))) {
     return 'PERMISSION_DENIED';
   }
   if (payload.uid !== auth.uid || payload.email !== auth.email || payload.email_verified !== true) {
@@ -58,7 +65,24 @@ function simulateUserCreate(
   if (typeof payload.whatsapp_number !== 'string' || !WHATSAPP_RE.test(payload.whatsapp_number)) {
     return 'PERMISSION_DENIED';
   }
-  if (payload.role !== 'student' && !(payload.role === 'admin' && isBootstrapAdmin(auth))) {
+  if (payload.role === 'staff') {
+    if (
+      payload.campus_id.length < 4 ||
+      payload.staff_verified !== false ||
+      payload.verification_status !== 'pending'
+    ) {
+      return 'PERMISSION_DENIED';
+    }
+    return 'ALLOW';
+  }
+  if (payload.staff_verified === true) {
+    return 'PERMISSION_DENIED';
+  }
+  if (
+    payload.role !== 'student' &&
+    payload.role !== 'waste_collector' &&
+    !(payload.role === 'admin' && isBootstrapAdmin(auth))
+  ) {
     return 'PERMISSION_DENIED';
   }
   return 'ALLOW';
@@ -129,7 +153,7 @@ function simulateOrderCreate(
     return 'ALLOW';
   }
   if (
-    (callerRole === 'staff' || callerRole === 'admin') &&
+    callerRole === 'staff' &&
     payload.order_type === 'walk_in' &&
     payload.user_id === 'walk_in' &&
     ((payload.status === 'received' &&
@@ -163,7 +187,7 @@ function simulateOrderPaymentConfirm(
   ) {
     return 'PERMISSION_DENIED';
   }
-  if (callerRole === 'staff' || callerRole === 'admin') {
+  if (callerRole === 'staff') {
     return 'ALLOW';
   }
   if (

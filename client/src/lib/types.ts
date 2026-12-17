@@ -52,6 +52,9 @@ export interface PaymentTransactionRecord {
   settled_to_account_last4: string;
   settled_to_ifsc: string;
   settled_to_upi: string;
+  refund_ref?: string | null;
+  refund_amount?: number;
+  refund_status?: 'initiated' | 'processed' | 'not_required' | null;
   created_at: string;
 }
 
@@ -65,6 +68,9 @@ export interface AdminPaymentLedgerResponse {
     totalVerifiedAmount: number;
     pendingCount: number;
     pendingAmount: number;
+    refundedTotal?: number;
+    refundedCount?: number;
+    netVerifiedAmount?: number;
   };
   merchant: MerchantSettlementAccount;
 }
@@ -132,6 +138,86 @@ export interface OrderRecord {
   created_at: string;
   updated_at: string;
   items: OrderItemDetail[];
+}
+
+export interface OrderQueueInsight {
+  orderId: string;
+  pendingOrderId: string;
+  orderNumber: string;
+  status: OrderStatus;
+  fifoSeq: number;
+  fifoPosition: number;
+  aheadCount: number;
+  batchId: string;
+  etaMinutes: number;
+  estimatedReadyAt: string;
+  estimatedPrepMinutes: number;
+}
+
+export interface KitchenBatchSummary {
+  batchId: string;
+  itemId: string;
+  itemNameEn: string;
+  itemNameHi: string;
+  itemType: 'ready_to_serve' | 'made_to_order';
+  totalQuantity: number;
+  orderNumbers: string[];
+  estimatedBatchMinutes: number;
+  status: 'queued' | 'cooking' | 'ready';
+  fifoStartSeq: number;
+}
+
+export interface QueueLoadSummary {
+  activeOrdersCount: number;
+  preparingCount: number;
+  queuedCount: number;
+  estimatedQueueWaitMinutes: number;
+}
+
+export interface CounterBoardOrder {
+  orderNumber: string;
+  orderType: 'online' | 'walk_in';
+  status: 'received' | 'preparing' | 'ready';
+  fifoPosition: number;
+  etaMinutes: number;
+  estimatedReadyAt: string;
+  itemsSummary: string;
+  itemCount: number;
+  isMine: boolean;
+  updatedAt: string;
+}
+
+export interface CounterBoardSnapshot {
+  orders: CounterBoardOrder[];
+  counts: {
+    received: number;
+    preparing: number;
+    ready: number;
+    totalActive: number;
+  };
+  queueLoad: QueueLoadSummary;
+  serverTimeIso: string;
+}
+
+export interface OrderRefundRecord {
+  id: string;
+  refund_ref: string;
+  order_id: string;
+  pending_order_id: string;
+  order_number: string;
+  user_id: string;
+  customer_name: string;
+  payment_method: string;
+  payment_ref: string;
+  original_amount: number;
+  refund_amount: number;
+  refund_percentage: number;
+  refund_channel: 'upi_reversal' | 'counter_cash' | 'none';
+  status: 'initiated' | 'processed' | 'not_required';
+  reason: string;
+  cancelled_from_status: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface WasteRecord {
@@ -220,8 +306,66 @@ export type WasteRequestStatus =
   | 'accepted'
   | 'on_the_way'
   | 'collected'
+  | 'composting'
+  | 'delivered_to_garden'
   | 'completed'
   | 'cancelled';
+
+export type TrayLeftoverLevel = 'none' | 'light' | 'moderate' | 'heavy';
+export type WaterWashMethod = 'eco_rinse' | 'standard_wash' | 'recycled_greywater';
+export type FoodWasteLogSource = 'returned_trays' | 'kitchen_prep' | 'unsold_food';
+
+export interface TrayReturnRecord {
+  order_id: string;
+  order_number: string;
+  student_uid: string;
+  student_name: string;
+  canteen_id: string;
+  leftover_level: TrayLeftoverLevel;
+  notes: string;
+  returned_at: string;
+}
+
+export interface DishwashingWaterLog {
+  id: string;
+  canteen_id: string;
+  canteen_name: string;
+  staff_uid: string;
+  staff_name: string;
+  trays_washed: number;
+  water_liters: number;
+  wash_method: WaterWashMethod;
+  notes: string;
+  log_date: string;
+  created_at: string;
+}
+
+export interface CanteenThresholdSummary {
+  canteen_id: string;
+  canteen_name: string;
+  threshold_kg: number;
+  accumulated_kg: number;
+  unrequested_count: number;
+  threshold_met: boolean;
+  progress_percent: number;
+  updated_by: string;
+  updated_at: string;
+}
+
+export interface DailyFoodWasteLog {
+  id: string;
+  canteen_id: string;
+  canteen_name: string;
+  staff_uid: string;
+  staff_name: string;
+  source: FoodWasteLogSource;
+  waste_type: WasteCategory;
+  weight_kg: number;
+  notes: string;
+  linked_request_id: string;
+  log_date: string;
+  created_at: string;
+}
 
 export interface CanteenLocation {
   id: string;
@@ -285,6 +429,9 @@ export interface WasteManagementRecord {
   assigned_at: string;
   accepted_at: string;
   collected_at: string;
+  composted_at: string;
+  garden_delivered_at: string;
+  garden_location: string;
   verified_at: string;
   verified_by: string;
   cancelled_at: string;
@@ -308,6 +455,8 @@ export interface WasteAdminAnalytics {
     accepted: number;
     onTheWay: number;
     collected: number;
+    composting: number;
+    deliveredToGarden: number;
     completed: number;
     cancelled: number;
   };
@@ -344,6 +493,20 @@ export interface WasteAdminAnalytics {
     liters: number;
     count: number;
   }>;
+  sustainability: {
+    totalTrayReturns: number;
+    traysWithLeftovers: number;
+    totalWaterLiters: number;
+    todayWaterLiters: number;
+    totalTraysWashed: number;
+    avgWaterPerTray: number;
+    totalFoodWasteLoggedKg: number;
+    compostingCount: number;
+    gardenDeliveredCount: number;
+    compostDivertedKg: number;
+    diversionRatePercent: number;
+    canteenThresholds: CanteenThresholdSummary[];
+  };
 }
 
 export interface WasteNotificationItem {
@@ -357,8 +520,11 @@ export interface WasteNotificationItem {
     | 'request_submitted'
     | 'request_accepted'
     | 'request_collected'
+    | 'request_composting'
+    | 'request_garden_delivered'
     | 'request_completed'
-    | 'request_cancelled';
+    | 'request_cancelled'
+    | 'threshold_met';
   title: string;
   message: string;
   is_read: number;

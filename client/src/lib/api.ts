@@ -4,6 +4,8 @@ import type { Language } from '../i18n';
 
 export type UserRole = 'student' | 'staff' | 'admin' | 'waste_collector';
 
+export type StaffVerificationStatus = 'pending' | 'verified' | 'rejected';
+
 export interface AuthUser {
   id: string;
   uid: string;
@@ -13,6 +15,9 @@ export interface AuthUser {
   role: UserRole;
   preferred_language: Language;
   email_verified: boolean;
+  staff_verified?: boolean;
+  verification_status?: StaffVerificationStatus;
+  verified_by?: string | null;
 }
 
 export interface ApiError extends Error {

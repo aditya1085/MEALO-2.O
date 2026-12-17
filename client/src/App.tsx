@@ -1,5 +1,6 @@
 // Root SPA router enforcing role-based paths, dedicated /admin/login portal, Firebase Auth readiness, and ErrorBoundary protection.
 
+import { Clock3, LogOut, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -12,6 +13,7 @@ import { CollectorLoginPage } from './pages/CollectorLoginPage';
 import { ForbiddenView } from './pages/ForbiddenView';
 import { LoginPage } from './pages/LoginPage';
 import { StaffHome } from './pages/StaffHome';
+import { StaffLoginPage } from './pages/StaffLoginPage';
 import { StudentHome } from './pages/StudentHome';
 
 const ORDER_NUMBER_QUERY_RE = /^[A-Z0-9-]{2,24}$/;
@@ -38,6 +40,116 @@ function parseStudentDeepLink(search: string): StudentDeepLink | null {
 
 function getRolePath(role: UserRole): string {
   return `/${role}`;
+}
+
+function StaffVerificationGate({ onLogout }: { onLogout: () => void }) {
+  const { user, refreshProfile } = useAuth();
+  const { t } = useLanguage();
+  const [checking, setChecking] = useState(false);
+  const [checkNotice, setCheckNotice] = useState<string | null>(null);
+
+  if (!user) return null;
+
+  const isRejected = user.verification_status === 'rejected';
+
+  async function handleCheckStatus() {
+    setChecking(true);
+    setCheckNotice(null);
+    try {
+      const updated = await refreshProfile();
+      if (!updated || updated.staff_verified !== true) {
+        setCheckNotice(
+          updated?.verification_status === 'rejected'
+            ? t('staffVerificationRejectedBody')
+            : t('staffVerificationStillPendingNotice')
+        );
+      }
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-[#FAF7F0] px-4 py-8 text-[#1B243B]">
+      <div className="w-full max-w-lg bg-white border border-[#E4DDD0] rounded-3xl p-6 sm:p-8 shadow-[0_8px_28px_rgba(23,55,140,0.08)] space-y-5">
+        <div className="flex items-start gap-3">
+          <div
+            className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+              isRejected
+                ? 'bg-[#FDECEC] text-[#C03B2B]'
+                : 'bg-[#FFF3D6] text-[#9A630A]'
+            }`}
+          >
+            {isRejected ? (
+              <ShieldAlert className="w-5 h-5" aria-hidden="true" />
+            ) : (
+              <Clock3 className="w-5 h-5" aria-hidden="true" />
+            )}
+          </div>
+          <div className="space-y-1">
+            <h1 className="text-xl font-bold text-[#17378C]">
+              {isRejected ? t('staffVerificationRejectedTitle') : t('staffVerificationPendingTitle')}
+            </h1>
+            <p className="text-sm text-[#5A6275] leading-relaxed">
+              {isRejected ? t('staffVerificationRejectedBody') : t('staffVerificationPendingBody')}
+            </p>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-[#E4DDD0] bg-[#FAF7F0] p-4 space-y-1.5 text-sm">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[#5A6275]">{t('userColName')}</span>
+            <span className="font-bold text-[#1B243B]">{user.name}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[#5A6275]">{t('staffLoginIdLabel')}</span>
+            <span className="font-bold text-[#17378C] tabular-nums">{user.campus_id || '—'}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[#5A6275]">{t('emailLabel')}</span>
+            <span className="text-xs font-medium text-[#5A6275] break-all">{user.email}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#E4DDD0]">
+            <span className="text-xs font-semibold text-[#5A6275]">{t('userColStatus')}</span>
+            <span
+              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold ${
+                isRejected ? 'bg-[#FDECEC] text-[#C03B2B]' : 'bg-[#FFF3D6] text-[#9A630A]'
+              }`}
+            >
+              {isRejected ? t('staffStatusRejected') : t('staffStatusPending')}
+            </span>
+          </div>
+        </div>
+
+        {checkNotice && (
+          <p className="text-xs font-medium text-[#9A630A] bg-[#FFF9ED] border border-[#E5A11E]/40 rounded-2xl px-3.5 py-2.5">
+            {checkNotice}
+          </p>
+        )}
+
+        <div className="flex flex-col sm:flex-row gap-3">
+          <button
+            type="button"
+            disabled={checking}
+            onClick={() => void handleCheckStatus()}
+            className="flex-1 min-h-[46px] px-5 py-2.5 rounded-full bg-[#17378C] hover:bg-[#10286B] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            <RefreshCw className={`w-4 h-4 ${checking ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>{t('staffCheckVerificationBtn')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onLogout}
+            className="min-h-[46px] px-5 py-2.5 rounded-full border border-[#E4DDD0] bg-white hover:bg-[#FAF7F0] text-[#1B243B] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" aria-hidden="true" />
+            <span>{t('logout')}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function RouterView() {
@@ -80,6 +192,10 @@ function RouterView() {
         navigate('/admin/login', true);
         return;
       }
+      if (pathname === '/staff' || pathname === '/staff/') {
+        navigate('/staff/login', true);
+        return;
+      }
       if (
         pathname === '/waste_collector' ||
         pathname === '/waste_collector/' ||
@@ -93,6 +209,7 @@ function RouterView() {
         pathname !== '/login' &&
         pathname !== '/' &&
         pathname !== '/admin/login' &&
+        pathname !== '/staff/login' &&
         pathname !== '/collector/login'
       ) {
         navigate('/login', true);
@@ -106,14 +223,18 @@ function RouterView() {
         setAdminInitialTab('payments');
         navigate('/admin', true);
       }
-      // If signed in as non-admin on /admin/login, stay on AdminLoginPage so it explains role access clearly.
+      return;
+    }
+    if (pathname === '/staff/login') {
+      if (user.role === 'staff') {
+        navigate('/staff', true);
+      }
       return;
     }
     if (pathname === '/collector/login') {
       if (user.role === 'waste_collector') {
         navigate('/waste_collector', true);
       }
-      // If signed in as non-collector on /collector/login, stay on CollectorLoginPage so it explains role access clearly.
       return;
     }
     if (pathname === '/' || pathname === '/login') {
@@ -156,6 +277,14 @@ function RouterView() {
         />
       );
     }
+    if (pathname === '/staff/login') {
+      return (
+        <StaffLoginPage
+          onBackToMainLogin={() => navigate('/login')}
+          onContinueOwnPortal={() => navigate('/login')}
+        />
+      );
+    }
     if (pathname === '/collector/login') {
       return (
         <CollectorLoginPage
@@ -168,6 +297,7 @@ function RouterView() {
       <LoginPage
         onOpenAdminLogin={() => navigate('/admin/login')}
         onOpenCollectorLogin={() => navigate('/collector/login')}
+        onOpenStaffLogin={() => navigate('/staff/login')}
       />
     );
   }
@@ -178,6 +308,16 @@ function RouterView() {
       <AdminLoginPage
         onBackToStudentLogin={() => navigate(getRolePath(user.role), true)}
         onContinueToRole={(role) => navigate(getRolePath(role), true)}
+      />
+    );
+  }
+
+  // Non-staff user visiting /staff/login sees clear Shop Staff Account Required screen.
+  if (pathname === '/staff/login' && user.role !== 'staff') {
+    return (
+      <StaffLoginPage
+        onBackToMainLogin={() => navigate(getRolePath(user.role), true)}
+        onContinueOwnPortal={() => navigate(getRolePath(user.role), true)}
       />
     );
   }
@@ -221,7 +361,10 @@ function RouterView() {
     );
   }
   if (user.role === 'staff') {
-    return <StaffHome onLogout={() => handleLogout('/login')} />;
+    if (user.staff_verified !== true) {
+      return <StaffVerificationGate onLogout={() => handleLogout('/staff/login')} />;
+    }
+    return <StaffHome onLogout={() => handleLogout('/staff/login')} />;
   }
   if (user.role === 'waste_collector') {
     return <CollectorHome onLogout={() => handleLogout('/collector/login')} />;

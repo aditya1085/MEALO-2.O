@@ -266,6 +266,12 @@ export function AdminPaymentsTab({
           <p className="text-2xl font-bold text-[#17378C] tabular-nums">
             ₹{summary.totalVerifiedAmount}
           </p>
+          {Boolean(summary.refundedCount && summary.refundedCount > 0) && (
+            <p className="text-xs text-[#5A6275] tabular-nums">
+              {t('adminNetRevenueLabel')}: ₹{summary.netVerifiedAmount ?? summary.totalVerifiedAmount}{' '}
+              ({summary.refundedCount} {t('adminRefundsCountLabel')} · ₹{summary.refundedTotal ?? 0})
+            </p>
+          )}
         </div>
 
         <div className="bg-white border border-[#E4DDD0] rounded-2xl p-4 space-y-1">
@@ -689,7 +695,12 @@ export function AdminPaymentsTab({
                       </div>
                     </td>
                     <td className="py-3 px-4 text-right font-bold text-[#1B6B4A] tabular-nums whitespace-nowrap">
-                      ₹{tx.amount}
+                      <div>₹{tx.amount}</div>
+                      {tx.refund_status === 'processed' && (tx.refund_amount ?? 0) > 0 && (
+                        <div className="text-[11px] font-medium text-[#C03B2B]">
+                          {t('refundProcessedLabel')} ({tx.refund_ref})
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ))}

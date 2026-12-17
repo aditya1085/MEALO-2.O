@@ -223,10 +223,13 @@ export function PaymentQrDisplay({
             {isSafeUpiLink && upiUri && (
               <a
                 href={upiUri}
-                className="min-h-[34px] px-3 py-1.5 rounded-full bg-[#17378C] hover:bg-[#10286B] text-white text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors"
+                className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-[#1B6B4A] hover:bg-[#15563B] text-white text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors shadow-xs"
               >
                 <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t('openUpiAppButton')}</span>
+                <span>
+                  {t('openUpiAppButton')}
+                  {hasOrderAmount ? ` · ₹${formatRupees(amount)}` : ''}
+                </span>
               </a>
             )}
           </div>

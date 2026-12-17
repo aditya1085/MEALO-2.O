@@ -28,6 +28,7 @@ import {
   formatOrderEstimatedPrep,
   inferMenuItemMeta,
 } from './menuDefaults';
+import { makeIdempotencyKey } from './orderEngineClient';
 import { INITIAL_MENU_ITEMS } from './seedData';
 import type {
   AdminReportData,
@@ -167,18 +168,34 @@ function generateOrderNumber(): string {
 }
 
 function mapUserDoc(docId: string, data: DocumentData): AuthUser {
+  const role: UserRole =
+    data.role === 'admin' || data.role === 'staff' || data.role === 'waste_collector'
+      ? data.role
+      : 'student';
+  const staffVerified = data.staff_verified === true;
+  const verificationStatus =
+    data.verification_status === 'verified' ||
+    data.verification_status === 'rejected' ||
+    data.verification_status === 'pending'
+      ? data.verification_status
+      : role === 'staff'
+        ? staffVerified
+          ? 'verified'
+          : 'pending'
+        : undefined;
+
   return {
     id: docId,
     uid: typeof data.uid === 'string' ? data.uid : docId,
     name: typeof data.name === 'string' ? data.name : 'Campus User',
     campus_id: typeof data.campus_id === 'string' && data.campus_id.length > 0 ? data.campus_id : null,
     email: typeof data.email === 'string' ? data.email : '',
-    role:
-      data.role === 'admin' || data.role === 'staff' || data.role === 'waste_collector'
-        ? data.role
-        : 'student',
+    role,
     preferred_language: data.preferred_language === 'hi' ? 'hi' : 'en',
     email_verified: Boolean(data.email_verified),
+    staff_verified: role === 'staff' ? staffVerified : undefined,
+    verification_status: verificationStatus,
+    verified_by: typeof data.verified_by === 'string' && data.verified_by.length > 0 ? data.verified_by : null,
   };
 }
 
@@ -326,7 +343,7 @@ export async function ensureUserProfile(
     name?: string;
     campusId?: string;
     preferredLanguage?: Language;
-    role?: 'student' | 'waste_collector';
+    role?: 'student' | 'staff' | 'waste_collector';
   }
 ): Promise<AuthUser> {
   const userPath = `users/${firebaseUser.uid}`;
@@ -365,11 +382,13 @@ export async function ensureUserProfile(
   const preferredLanguage: Language = defaults?.preferredLanguage === 'hi' ? 'hi' : 'en';
   const initialRole: UserRole = isBootstrap
     ? 'admin'
-    : defaults?.role === 'waste_collector'
-      ? 'waste_collector'
-      : 'student';
+    : defaults?.role === 'staff' && safeCampusId.length >= 4
+      ? 'staff'
+      : defaults?.role === 'waste_collector'
+        ? 'waste_collector'
+        : 'student';
 
-  const payload = {
+  const payload: Record<string, unknown> = {
     uid: firebaseUser.uid,
     name: safeName,
     campus_id: safeCampusId,
@@ -381,6 +400,13 @@ export async function ensureUserProfile(
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+
+  if (initialRole === 'staff') {
+    payload.staff_verified = false;
+    payload.verification_status = 'pending';
+    payload.verified_by = '';
+    payload.verified_at = null;
+  }
 
   try {
     await setDoc(userRef, payload);
@@ -445,11 +471,45 @@ export async function listAllUsers(): Promise<AuthUser[]> {
   }
 }
 
-export async function updateUserRole(targetUid: string, role: UserRole): Promise<void> {
+export async function updateUserRole(
+  targetUid: string,
+  role: UserRole,
+  adminEmail = ''
+): Promise<void> {
+  const path = `users/${targetUid}`;
+  const patch: Record<string, unknown> = {
+    role,
+    updatedAt: serverTimestamp(),
+  };
+  if (role === 'staff') {
+    patch.staff_verified = true;
+    patch.verification_status = 'verified';
+    patch.verified_by = adminEmail.trim().slice(0, 254) || 'Admin';
+    patch.verified_at = serverTimestamp();
+  } else {
+    patch.staff_verified = false;
+  }
+
+  try {
+    await updateDoc(doc(db, 'users', targetUid), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function verifyStaffUser(
+  targetUid: string,
+  status: 'verified' | 'rejected',
+  adminEmail: string
+): Promise<void> {
   const path = `users/${targetUid}`;
   try {
     await updateDoc(doc(db, 'users', targetUid), {
-      role,
+      role: 'staff',
+      staff_verified: status === 'verified',
+      verification_status: status,
+      verified_by: adminEmail.trim().slice(0, 254) || 'Admin',
+      verified_at: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -972,6 +1032,7 @@ export async function placeOrderPendingPayment(params: {
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${params.idToken}`,
+      'Idempotency-Key': makeIdempotencyKey(`pend_${orderNumber}`),
     },
     body: JSON.stringify({
       orderNumber,
@@ -1283,6 +1344,7 @@ export async function confirmPendingOrderPayment(params: {
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${params.idToken}`,
+          'Idempotency-Key': makeIdempotencyKey(`sc_${params.order.id}`),
         },
         body: JSON.stringify({
           paymentMethod: safeMethod,
@@ -1319,6 +1381,7 @@ export async function cancelPendingOrder(
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${idToken}`,
+      'Idempotency-Key': makeIdempotencyKey(`cp_${orderId}`),
     },
     body: JSON.stringify({ language }),
   });

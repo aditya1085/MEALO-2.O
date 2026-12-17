@@ -4,6 +4,7 @@ import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
+  ClipboardCheck,
   Eye,
   EyeOff,
   KeyRound,
@@ -28,9 +29,14 @@ const CAMPUS_ID_RE = /^[A-Za-z0-9_-]{4,32}$/;
 interface LoginPageProps {
   onOpenAdminLogin: () => void;
   onOpenCollectorLogin: () => void;
+  onOpenStaffLogin: () => void;
 }
 
-export function LoginPage({ onOpenAdminLogin, onOpenCollectorLogin }: LoginPageProps) {
+export function LoginPage({
+  onOpenAdminLogin,
+  onOpenCollectorLogin,
+  onOpenStaffLogin,
+}: LoginPageProps) {
   const {
     pendingVerificationEmail,
     loginWithGoogle,
@@ -342,6 +348,14 @@ export function LoginPage({ onOpenAdminLogin, onOpenCollectorLogin }: LoginPageP
         <div className="flex items-center gap-3 sm:gap-4 shrink-0">
           <button
             type="button"
+            onClick={onOpenStaffLogin}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#17378C] hover:underline cursor-pointer whitespace-nowrap"
+          >
+            <ClipboardCheck className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{t('staffLoginLink')}</span>
+          </button>
+          <button
+            type="button"
             onClick={onOpenCollectorLogin}
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B6B4A] hover:underline cursor-pointer whitespace-nowrap"
           >
@@ -514,6 +528,17 @@ export function LoginPage({ onOpenAdminLogin, onOpenCollectorLogin }: LoginPageP
                   </form>
 
                   <div className="mt-5 pt-4 border-t border-[#E4DDD0] space-y-2.5 text-xs text-[#5A6275]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>{t('staffLoginPrompt')}</span>
+                      <button
+                        type="button"
+                        onClick={onOpenStaffLogin}
+                        className="inline-flex items-center gap-1.5 font-semibold text-[#17378C] hover:underline cursor-pointer"
+                      >
+                        <ClipboardCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{t('staffLoginOpenLink')}</span>
+                      </button>
+                    </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span>{t('collectorLoginPrompt')}</span>
                       <button

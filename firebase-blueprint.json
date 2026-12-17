@@ -53,6 +53,26 @@
           "type": "boolean",
           "description": "Whether the account email is verified."
         },
+        "staff_verified": {
+          "type": "boolean",
+          "description": "Whether a staff account Staff Login ID has been approved by Admin."
+        },
+        "verification_status": {
+          "type": "string",
+          "description": "Admin verification status for canteen staff accounts.",
+          "enum": ["pending", "verified", "rejected"]
+        },
+        "verified_by": {
+          "type": "string",
+          "description": "Email or UID of Admin who approved or rejected the staff account.",
+          "minLength": 0,
+          "maxLength": 254
+        },
+        "verified_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when staff verification status was updated by Admin."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -691,7 +711,7 @@
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
-      "description": "Student online orders and staff walk-in counter orders."
+      "description": "Student online orders and verified staff walk-in counter orders. Kitchen preparation lifecycle is managed exclusively by verified staff."
     },
     "/orders/{orderId}/items/{lineId}": {
       "schema": { "$ref": "#/entities/OrderItem" },

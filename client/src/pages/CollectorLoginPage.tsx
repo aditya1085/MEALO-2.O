@@ -695,7 +695,7 @@ export function CollectorLoginPage({
                           </div>
                         </div>
                         <p className="text-xs text-[#5A6275] -mt-2">
-                          {t('collectorPhoneOptionalHint')}
+                          {t('collectorPhoneSmsHint')}
                         </p>
 
                         <div className="space-y-1.5">

@@ -4,10 +4,12 @@ import {
   AlertCircle,
   AlertTriangle,
   Banknote,
+  CheckCircle2,
   Clock,
   Flame,
   QrCode,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   UtensilsCrossed,
   XCircle,
@@ -17,12 +19,23 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLanguage } from '../context/LanguageContext';
 import { getPaymentMethodText, isPendingServerOrder } from '../lib/firestoreApi';
 import {
+  computeLiveRemainingFromIso,
   computeOrderPrepSummary,
+  formatClockTime,
   formatOrderEstimatedPrep,
   formatPrepTimeBadge,
   inferMenuItemMeta,
 } from '../lib/menuDefaults';
-import type { OrderRecord, OrderStatus, PaymentConfig } from '../lib/types';
+import type {
+  OrderQueueInsight,
+  OrderRecord,
+  OrderRefundRecord,
+  OrderStatus,
+  PaymentConfig,
+  QueueLoadSummary,
+  TrayLeftoverLevel,
+  TrayReturnRecord,
+} from '../lib/types';
 import { DigitalBillPanel } from './DigitalBillPanel';
 import { FoodImage } from './FoodImage';
 import { OrderProgressBar } from './OrderProgressBar';
@@ -36,6 +49,15 @@ interface StudentOrdersTabProps {
   cancellingId: string | null;
   confirmingOrderId: string | null;
   trackedOrderNumber?: string | null;
+  trayReturnsByOrderId: Record<string, TrayReturnRecord>;
+  returningTrayOrderId: string | null;
+  insightsByOrderNumber?: Record<string, OrderQueueInsight>;
+  refundsByOrderNumber?: Record<string, OrderRefundRecord>;
+  queueLoad?: QueueLoadSummary | null;
+  onReturnTray: (
+    order: OrderRecord,
+    payload: { leftoverLevel: TrayLeftoverLevel; notes: string }
+  ) => Promise<boolean>;
   onRefresh: () => void;
   onConfirmUpiPayment: (order: OrderRecord, utr: string) => void;
   onCancelOrder: (orderId: string) => void;
@@ -102,6 +124,11 @@ export function StudentOrdersTab({
   cancellingId,
   confirmingOrderId,
   trackedOrderNumber = null,
+  trayReturnsByOrderId,
+  returningTrayOrderId,
+  insightsByOrderNumber,
+  refundsByOrderNumber,
+  onReturnTray,
   onRefresh,
   onConfirmUpiPayment,
   onCancelOrder,
@@ -110,8 +137,18 @@ export function StudentOrdersTab({
   const { language, t } = useLanguage();
   const [confirmingCancelId, setConfirmingCancelId] = useState<string | null>(null);
   const [utrByOrderId, setUtrByOrderId] = useState<Record<string, string>>({});
+  const [leftoverByOrderId, setLeftoverByOrderId] = useState<Record<string, TrayLeftoverLevel>>({});
+  const [trayNotesByOrderId, setTrayNotesByOrderId] = useState<Record<string, string>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
   const scrolledOrderRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (!trackedOrderNumber) {
@@ -141,7 +178,7 @@ export function StudentOrdersTab({
   function handleInlineUtrSubmit(event: FormEvent<HTMLFormElement>, order: OrderRecord) {
     event.preventDefault();
     const cleaned = (utrByOrderId[order.id] ?? '').trim().replace(UTR_CLEAN_RE, '');
-    if (cleaned.length < 6) return;
+    if (cleaned.length > 0 && cleaned.length < 6) return;
     onConfirmUpiPayment(order, cleaned);
   }
 
@@ -224,35 +261,58 @@ export function StudentOrdersTab({
             typeof order.estimated_prep_minutes === 'number'
               ? order.estimated_prep_minutes
               : fallbackPrep.estimatedPrepMinutes;
+          const insight = insightsByOrderNumber?.[order.order_number];
+          const isReady = order.status === 'ready';
+          const liveEta = computeLiveRemainingFromIso(
+            insight?.estimatedReadyAt,
+            insight?.etaMinutes ?? estMins,
+            nowMs
+          );
+          const clockLabel = formatClockTime(liveEta.readyAtMs, language);
+
           return (
             <div
               className={`rounded-2xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
-                hasMade
-                  ? 'bg-[#FFF9ED] border-[#E5A11E]/45 text-[#8C5308]'
-                  : 'bg-[#EEF6F2] border-[#1B6B4A]/25 text-[#14583B]'
+                isReady
+                  ? 'bg-[#DCF0E6] border-[#1B6B4A]/40 text-[#14583B]'
+                  : hasMade
+                    ? 'bg-[#FFF9ED] border-[#E5A11E]/45 text-[#8C5308]'
+                    : 'bg-[#EEF6F2] border-[#1B6B4A]/25 text-[#14583B]'
               }`}
             >
-              <span className="inline-flex items-center gap-1.5 font-bold">
+              <span className="inline-flex flex-wrap items-center gap-1.5 font-bold">
                 <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>
-                  {t('estimatedOrderPrepLabel')}:{' '}
+                {isReady ? (
+                  <span>{t('tvReadyNowText')}</span>
+                ) : insight?.estimatedReadyAt ? (
                   <span className="tabular-nums">
-                    {formatOrderEstimatedPrep(estMins, hasMade, language)}
+                    {t('etaReadyByPrefix')} ~{clockLabel} ·{' '}
+                    {liveEta.remainingMinutes > 0
+                      ? `${liveEta.remainingMinutes} ${t('etaMinLeftSuffix')}`
+                      : t('etaFinishingSoon')}
+                    {insight.fifoPosition > 0 ? ` · ${t('queuePositionLabel')} #${insight.fifoPosition}` : ''}
                   </span>
-                </span>
+                ) : (
+                  <span>
+                    {t('estimatedOrderPrepLabel')}:{' '}
+                    <span className="tabular-nums">
+                      {formatOrderEstimatedPrep(estMins, hasMade, language)}
+                    </span>
+                  </span>
+                )}
               </span>
               <span className="text-[11px] opacity-85">{t('prepTimeDisclaimer')}</span>
             </div>
           );
         })()}
 
-        {/* Direct UPI QR Scanner & UTR Confirmation for Unpaid Orders */}
+        {/* Direct UPI QR Scanner & Instant Confirmation for Unpaid Orders */}
         {isPendingPayment && (
           <div className="bg-[#FFF9ED] border border-[#E5A11E]/50 rounded-2xl p-4 space-y-4">
             <p className="text-xs font-semibold text-[#9A630A] leading-relaxed">
               {order.payment_method === 'cash_counter'
                 ? t('paymentCashCounterPendingHelper').replace('#', `#${order.order_number}`)
-                : t('paymentPendingHelper')}
+                : t('upiInstantConfirmHint')}
             </p>
 
             {merchant && (merchant.upi_id || merchant.qr_image_path) && (
@@ -272,7 +332,7 @@ export function StudentOrdersTab({
                     <div>
                       <p className="text-xs font-bold text-[#17378C]">{t('upiConfirmStepTitle')}</p>
                       <p className="text-[11px] text-[#5A6275] mt-0.5 leading-relaxed">
-                        {t('upiConfirmStepHelper')}
+                        {t('upiInstantConfirmHint')}
                       </p>
                     </div>
                     <div>
@@ -280,13 +340,11 @@ export function StudentOrdersTab({
                         htmlFor={`order-utr-${order.id}`}
                         className="block text-xs font-bold text-[#1B243B] mb-1"
                       >
-                        {t('upiUtrInputLabel')}
+                        {t('upiOptionalUtrLabel')}
                       </label>
                       <input
                         id={`order-utr-${order.id}`}
                         type="text"
-                        required
-                        minLength={6}
                         maxLength={35}
                         value={utrByOrderId[order.id] ?? ''}
                         onChange={(e) =>
@@ -295,13 +353,13 @@ export function StudentOrdersTab({
                             [order.id]: e.target.value.replace(UTR_CLEAN_RE, ''),
                           }))
                         }
-                        placeholder={t('upiUtrPlaceholder')}
+                        placeholder={t('upiOptionalUtrPlaceholder')}
                         className="w-full min-h-[40px] px-3 py-1.5 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B] placeholder:text-[#5A6275]/60 focus:outline-none focus:bg-white focus:border-[#17378C] tabular-nums"
                       />
                     </div>
                     <button
                       type="submit"
-                      disabled={Boolean(confirmingOrderId) || orderUtr.length < 6}
+                      disabled={Boolean(confirmingOrderId) || (orderUtr.length > 0 && orderUtr.length < 6)}
                       className="w-full min-h-[42px] px-4 py-2 rounded-full bg-[#1B6B4A] hover:bg-[#15563B] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
                     >
                       <ShieldCheck className="w-4 h-4" aria-hidden="true" />
@@ -365,6 +423,133 @@ export function StudentOrdersTab({
         </div>
 
         <DigitalBillPanel order={order} merchant={merchant} compact />
+
+        {order.status === 'cancelled' && (() => {
+          const refund = refundsByOrderNumber?.[order.order_number];
+          if (!refund || refund.refund_amount <= 0) return null;
+          return (
+            <div className="rounded-2xl border border-[#1B6B4A]/30 bg-[#EEF6F2] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#14583B]">
+              <span className="inline-flex items-center gap-1.5 font-bold">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {t('refundProcessedLabel')} · ₹{refund.refund_amount} ·{' '}
+                  {refund.refund_channel === 'upi_reversal'
+                    ? t('refundChannelUpi')
+                    : t('refundChannelCounter')}
+                </span>
+              </span>
+              <span className="text-[11px] font-semibold tabular-nums opacity-85">
+                {refund.refund_ref}
+              </span>
+            </div>
+          );
+        })()}
+
+        {/* Step 4: Meal & Return — Student returns tray & leftovers after eating */}
+        {order.status === 'collected' && (() => {
+          const existingReturn = trayReturnsByOrderId[order.id];
+          const selectedLevel = leftoverByOrderId[order.id] ?? 'none';
+          const trayNotes = trayNotesByOrderId[order.id] ?? '';
+          const isReturning = returningTrayOrderId === order.id;
+          const levelLabel = (lvl: TrayLeftoverLevel) =>
+            lvl === 'none'
+              ? t('trayLeftoverNone')
+              : lvl === 'light'
+                ? t('trayLeftoverLight')
+                : lvl === 'moderate'
+                  ? t('trayLeftoverModerate')
+                  : t('trayLeftoverHeavy');
+
+          if (existingReturn) {
+            return (
+              <div className="rounded-2xl border border-[#1B6B4A]/30 bg-[#DCF0E6]/60 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-start gap-2 text-[#1B6B4A]">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div>
+                    <p className="font-bold">{t('trayReturnedBadge')}</p>
+                    <p className="text-[#14583B] mt-0.5">
+                      {t('trayLeftoverLabel')}: <strong>{levelLabel(existingReturn.leftover_level)}</strong>
+                      {existingReturn.notes ? ` · ${existingReturn.notes}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <span className="text-[11px] text-[#14583B] tabular-nums">
+                  {formatTimestamp(existingReturn.returned_at, language)}
+                </span>
+              </div>
+            );
+          }
+
+          return (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void onReturnTray(order, {
+                  leftoverLevel: selectedLevel,
+                  notes: trayNotes.trim(),
+                });
+              }}
+              className="rounded-2xl border border-[#E4DDD0] bg-[#FAF7F0] p-4 space-y-3"
+            >
+              <div className="flex items-start gap-2">
+                <RotateCcw className="w-4 h-4 text-[#17378C] mt-0.5 shrink-0" aria-hidden="true" />
+                <div>
+                  <p className="text-xs font-bold text-[#17378C]">{t('trayReturnTitle')}</p>
+                  <p className="text-[11px] text-[#5A6275] mt-0.5">{t('trayReturnHelper')}</p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {(['none', 'light', 'moderate', 'heavy'] as TrayLeftoverLevel[]).map((lvl) => {
+                  const active = selectedLevel === lvl;
+                  return (
+                    <button
+                      key={lvl}
+                      type="button"
+                      onClick={() =>
+                        setLeftoverByOrderId((prev) => ({
+                          ...prev,
+                          [order.id]: lvl,
+                        }))
+                      }
+                      className={`min-h-[34px] px-3 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#17378C] text-white border-[#17378C]'
+                          : 'bg-white text-[#1B243B] border-[#E4DDD0] hover:bg-[#E9EFFB]'
+                      }`}
+                    >
+                      {levelLabel(lvl)}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={trayNotes}
+                  onChange={(e) =>
+                    setTrayNotesByOrderId((prev) => ({
+                      ...prev,
+                      [order.id]: e.target.value,
+                    }))
+                  }
+                  placeholder={t('trayReturnNotesPlaceholder')}
+                  className="flex-1 min-h-[40px] px-3 py-1.5 text-xs bg-white border border-[#E4DDD0] rounded-xl text-[#1B243B] placeholder:text-[#5A6275]/60 focus:outline-none focus:border-[#17378C]"
+                />
+                <button
+                  type="submit"
+                  disabled={Boolean(returningTrayOrderId)}
+                  className="min-h-[40px] px-4 py-1.5 rounded-full bg-[#1B6B4A] hover:bg-[#15563B] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{isReturning ? t('trayReturningBtn') : t('trayReturnButton')}</span>
+                </button>
+              </div>
+            </form>
+          );
+        })()}
 
         {canCancel && (
           <div className="border-t border-[#E4DDD0] pt-3.5 flex flex-wrap items-center gap-2">

@@ -7,10 +7,14 @@ import {
   Building2,
   CalendarClock,
   CheckCircle2,
+  ClipboardEdit,
   Clock,
   Download,
+  Droplets,
   FileText,
+  Gauge,
   Image as ImageIcon,
+  Leaf,
   Mail,
   MapPin,
   Pencil,
@@ -21,9 +25,11 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Sprout,
   Truck,
   Upload,
   UserPlus,
+  Utensils,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
@@ -33,6 +39,12 @@ import type { AuthUser, UserRole } from '../lib/api';
 import { getTodayIsoDate } from '../lib/firestoreApi';
 import type {
   CanteenLocation,
+  CanteenThresholdSummary,
+  DailyFoodWasteLog,
+  DishwashingWaterLog,
+  FoodWasteLogSource,
+  TrayLeftoverLevel,
+  TrayReturnRecord,
   WasteAdminAnalytics,
   WasteCategory,
   WasteCollectorProfile,
@@ -41,20 +53,26 @@ import type {
   WasteRequestStatus,
   WasteUnit,
   WasteUnitTotals,
+  WaterWashMethod,
 } from '../lib/types';
 import {
   cancelAdminWasteRequest,
   completeWasteRecordAdmin,
   createCampusCanteen,
   downloadAdminWasteCsv,
+  fetchAdminSustainabilityOverview,
   fetchAdminWasteDashboard,
   fetchAdminWasteRecords,
   fetchWasteNotifications,
   markAllWasteNotificationsAsRead,
   publishAdminWasteRequest,
   saveWasteCollectorAccount,
+  submitAdminFoodWasteLog,
+  submitAdminWaterLog,
+  submitWasteCollectionEntry,
   updateAdminWasteRequest,
   updateWasteCollectorAccount,
+  updateWasteThresholdLimit,
   uploadWastePhoto,
   type AdminWasteFilterQuery,
 } from '../lib/wasteClient';
@@ -98,6 +116,10 @@ function getStatusBadgeStyle(status: WasteRequestStatus): string {
       return 'bg-[#E6F4FA] text-[#155E75] border-[#0E7490]/25';
     case 'collected':
       return 'bg-[#DCF0E6] text-[#1B6B4A] border-[#1B6B4A]/30';
+    case 'composting':
+      return 'bg-[#E8F5E9] text-[#1B6B4A] border-[#1B6B4A]/35';
+    case 'delivered_to_garden':
+      return 'bg-[#E0F2F1] text-[#0F5E59] border-[#0F5E59]/35';
     case 'completed':
       return 'bg-[#1B6B4A] text-white border-[#1B6B4A]';
     case 'cancelled':
@@ -109,12 +131,34 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
   const { user, getIdToken } = useAuth();
   const { t } = useLanguage();
 
-  const [section, setSection] = useState<'analytics' | 'records' | 'collectors'>('analytics');
+  const [section, setSection] = useState<'analytics' | 'sustainability' | 'records' | 'collectors'>(
+    'analytics'
+  );
   const [analytics, setAnalytics] = useState<WasteAdminAnalytics | null>(null);
   const [canteens, setCanteens] = useState<CanteenLocation[]>([]);
   const [collectors, setCollectors] = useState<WasteCollectorProfile[]>([]);
   const [records, setRecords] = useState<WasteManagementRecord[]>([]);
   const [notifications, setNotifications] = useState<WasteNotificationItem[]>([]);
+  const [waterLogs, setWaterLogs] = useState<DishwashingWaterLog[]>([]);
+  const [foodWasteLogs, setFoodWasteLogs] = useState<DailyFoodWasteLog[]>([]);
+  const [trayReturns, setTrayReturns] = useState<TrayReturnRecord[]>([]);
+  const [thresholds, setThresholds] = useState<CanteenThresholdSummary[]>([]);
+  const [thresholdEdits, setThresholdEdits] = useState<Record<string, string>>({});
+  const [savingThresholdCanteenId, setSavingThresholdCanteenId] = useState<string | null>(null);
+
+  // Admin water & food waste recording state
+  const [adminLogCanteenId, setAdminLogCanteenId] = useState('');
+  const [waterTrays, setWaterTrays] = useState('');
+  const [waterLiters, setWaterLiters] = useState('');
+  const [waterMethod, setWaterMethod] = useState<WaterWashMethod>('eco_rinse');
+  const [waterNotes, setWaterNotes] = useState('');
+  const [isSavingWater, setIsSavingWater] = useState(false);
+
+  const [foodSource, setFoodSource] = useState<FoodWasteLogSource>('kitchen_prep');
+  const [foodWasteType, setFoodWasteType] = useState<WasteCategory>('compostable');
+  const [foodWeightKg, setFoodWeightKg] = useState('');
+  const [foodNotes, setFoodNotes] = useState('');
+  const [isSavingFoodWaste, setIsSavingFoodWaste] = useState(false);
 
   const [isLoading, setIsLoading] = useState(true);
   const [isRecordsLoading, setIsRecordsLoading] = useState(false);
@@ -164,8 +208,18 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
   const [formPickupDate, setFormPickupDate] = useState(() => getTodayIsoDate());
   const [formPickupTime, setFormPickupTime] = useState('16:00');
   const [formPhotoPath, setFormPhotoPath] = useState('');
+  const [formLinkUnrequested, setFormLinkUnrequested] = useState(false);
   const [isUploadingWastePhoto, setIsUploadingWastePhoto] = useState(false);
   const [isSavingRequest, setIsSavingRequest] = useState(false);
+
+  // Admin Collection Entry Modal (log actual weight, remarks, photo & optionally complete)
+  const [entryRecord, setEntryRecord] = useState<WasteManagementRecord | null>(null);
+  const [entryQty, setEntryQty] = useState('');
+  const [entryRemarks, setEntryRemarks] = useState('');
+  const [entryPhotoPath, setEntryPhotoPath] = useState('');
+  const [entryMarkCompleted, setEntryMarkCompleted] = useState(true);
+  const [isUploadingEntryPhoto, setIsUploadingEntryPhoto] = useState(false);
+  const [isSavingEntry, setIsSavingEntry] = useState(false);
 
   const activeFilters = useMemo<AdminWasteFilterQuery>(
     () => ({
@@ -190,14 +244,29 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
       try {
         const token = await getIdToken();
         if (!token) throw new Error('missing_token');
-        const [dash, notif] = await Promise.all([
+        const [dash, notif, sustain] = await Promise.all([
           fetchAdminWasteDashboard(token),
           fetchWasteNotifications(token),
+          fetchAdminSustainabilityOverview(token),
         ]);
         setAnalytics(dash.analytics);
         setCanteens(dash.canteens);
         setCollectors(dash.collectors);
         setNotifications(notif.notifications);
+        setWaterLogs(sustain.waterLogs);
+        setFoodWasteLogs(sustain.foodWasteLogs);
+        setTrayReturns(sustain.trayReturns);
+        setThresholds(sustain.thresholds);
+        setThresholdEdits((prev) => {
+          const next = { ...prev };
+          for (const th of sustain.thresholds) {
+            if (next[th.canteen_id] === undefined) {
+              next[th.canteen_id] = String(th.threshold_kg);
+            }
+          }
+          return next;
+        });
+        setAdminLogCanteenId((prev) => prev || dash.canteens[0]?.id || '');
       } catch {
         if (!silent) {
           setErrorMessage(t('errorGeneric'));
@@ -246,13 +315,13 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
   // Silent 10-second live refresh so collector acceptances & collection updates appear automatically
   useEffect(() => {
     const intervalId = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && !isPublishModalOpen && !previewPhoto) {
+      if (document.visibilityState === 'visible' && !isPublishModalOpen && !entryRecord && !previewPhoto) {
         void loadDashboard(true);
         void loadRecords(true);
       }
     }, 10000);
     return () => window.clearInterval(intervalId);
-  }, [loadDashboard, loadRecords, isPublishModalOpen, previewPhoto]);
+  }, [loadDashboard, loadRecords, isPublishModalOpen, entryRecord, previewPhoto]);
 
   const eligibleCollectorUsers = useMemo(
     () => users.filter((u) => u.uid !== user?.uid && u.role !== 'admin'),
@@ -282,10 +351,143 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
         return t('wasteStatusOnTheWay');
       case 'collected':
         return t('wasteStatusCollected');
+      case 'composting':
+        return t('wasteStatusComposting');
+      case 'delivered_to_garden':
+        return t('wasteStatusDeliveredGarden');
       case 'completed':
         return t('wasteStatusCompleted');
       case 'cancelled':
         return t('wasteStatusCancelled');
+    }
+  }
+
+  function getWaterMethodLabel(method: WaterWashMethod): string {
+    switch (method) {
+      case 'eco_rinse':
+        return t('waterMethodEcoRinse');
+      case 'standard_wash':
+        return t('waterMethodStandard');
+      case 'recycled_greywater':
+        return t('waterMethodRecycled');
+    }
+  }
+
+  function getFoodWasteSourceLabel(source: FoodWasteLogSource): string {
+    switch (source) {
+      case 'returned_trays':
+        return t('foodWasteSourceTrays');
+      case 'kitchen_prep':
+        return t('foodWasteSourcePrep');
+      case 'unsold_food':
+        return t('foodWasteSourceUnsold');
+    }
+  }
+
+  function getLeftoverLabel(level: TrayLeftoverLevel): string {
+    switch (level) {
+      case 'none':
+        return t('trayLeftoverNone');
+      case 'light':
+        return t('trayLeftoverLight');
+      case 'moderate':
+        return t('trayLeftoverModerate');
+      case 'heavy':
+        return t('trayLeftoverHeavy');
+    }
+  }
+
+  async function handleSaveThreshold(canteenId: string) {
+    const val = Number(thresholdEdits[canteenId]);
+    if (!Number.isFinite(val) || val < 1 || val > 5000) {
+      setErrorMessage(t('errorGeneric'));
+      return;
+    }
+    setSavingThresholdCanteenId(canteenId);
+    setErrorMessage(null);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error('missing_token');
+      const { threshold } = await updateWasteThresholdLimit(token, { canteenId, thresholdKg: val });
+      setThresholds((prev) => prev.map((th) => (th.canteen_id === canteenId ? threshold : th)));
+      setNoticeMessage(t('thresholdUpdatedNotice'));
+      window.setTimeout(() => setNoticeMessage(null), 3500);
+      void loadDashboard(true);
+    } catch {
+      setErrorMessage(t('errorGeneric'));
+    } finally {
+      setSavingThresholdCanteenId(null);
+    }
+  }
+
+  async function handleAdminWaterSubmit(e: FormEvent) {
+    e.preventDefault();
+    const trays = Number(waterTrays);
+    const liters = Number(waterLiters);
+    if (!adminLogCanteenId || !Number.isFinite(trays) || trays < 0 || !Number.isFinite(liters) || liters <= 0) {
+      setErrorMessage(t('errorGeneric'));
+      return;
+    }
+    setIsSavingWater(true);
+    setErrorMessage(null);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error('missing_token');
+      const { log } = await submitAdminWaterLog(token, {
+        canteenId: adminLogCanteenId,
+        traysWashed: Math.round(trays),
+        waterLiters: liters,
+        washMethod: waterMethod,
+        notes: waterNotes.trim(),
+      });
+      setWaterLogs((prev) => [log, ...prev]);
+      setWaterTrays('');
+      setWaterLiters('');
+      setWaterNotes('');
+      setNoticeMessage(t('waterLogSavedNotice'));
+      window.setTimeout(() => setNoticeMessage(null), 3500);
+      void loadDashboard(true);
+    } catch {
+      setErrorMessage(t('errorGeneric'));
+    } finally {
+      setIsSavingWater(false);
+    }
+  }
+
+  async function handleAdminFoodWasteSubmit(e: FormEvent) {
+    e.preventDefault();
+    const kg = Number(foodWeightKg);
+    if (!adminLogCanteenId || !Number.isFinite(kg) || kg <= 0) {
+      setErrorMessage(t('errorGeneric'));
+      return;
+    }
+    setIsSavingFoodWaste(true);
+    setErrorMessage(null);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error('missing_token');
+      const res = await submitAdminFoodWasteLog(token, {
+        canteenId: adminLogCanteenId,
+        source: foodSource,
+        wasteType: foodWasteType,
+        weightKg: kg,
+        notes: foodNotes.trim(),
+      });
+      setFoodWasteLogs((prev) => [res.log, ...prev]);
+      setThresholds((prev) =>
+        prev.map((th) => (th.canteen_id === adminLogCanteenId ? res.threshold : th))
+      );
+      setFoodWeightKg('');
+      setFoodNotes('');
+      setNoticeMessage(
+        res.newlyMet ? t('thresholdMetAlertNotice') : t('foodWasteLogSavedNotice')
+      );
+      window.setTimeout(() => setNoticeMessage(null), 4500);
+      void loadDashboard(true);
+    } catch {
+      setErrorMessage(t('errorGeneric'));
+    } finally {
+      setIsSavingFoodWaste(false);
     }
   }
 
@@ -459,6 +661,27 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
     setFormPickupDate(getTodayIsoDate());
     setFormPickupTime('16:00');
     setFormPhotoPath('');
+    setFormLinkUnrequested(false);
+    setErrorMessage(null);
+    setIsPublishModalOpen(true);
+  }
+
+  function openPublishFromThreshold(th: CanteenThresholdSummary) {
+    const canteen = canteens.find((c) => c.id === th.canteen_id);
+    setEditingRecordId(null);
+    setFormCanteenId(th.canteen_id);
+    setFormLocation(canteen?.location || th.canteen_name);
+    setFormWasteType('compostable');
+    setFormUnit('kg');
+    setFormQuantity(String(Math.max(1, th.accumulated_kg)));
+    setFormDescription(
+      `Threshold met (${th.accumulated_kg} / ${th.threshold_kg} kg across ${th.unrequested_count} daily log(s)).`
+    );
+    setFormInstructions('Wet organic waste ready for composting pickup.');
+    setFormPickupDate(getTodayIsoDate());
+    setFormPickupTime('16:00');
+    setFormPhotoPath('');
+    setFormLinkUnrequested(true);
     setErrorMessage(null);
     setIsPublishModalOpen(true);
   }
@@ -475,6 +698,7 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
     setFormPickupDate(rec.pickup_date || getTodayIsoDate());
     setFormPickupTime(rec.scheduled_time || '16:00');
     setFormPhotoPath(rec.staff_photo_path || '');
+    setFormLinkUnrequested(false);
     setErrorMessage(null);
     setIsPublishModalOpen(true);
   }
@@ -544,7 +768,7 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
         setRecords((prev) => prev.map((r) => (r.id === record.id ? record : r)));
         setNoticeMessage(`${t('adminUpdateSuccessNotice')} (${record.request_code})`);
       } else {
-        const { record } = await publishAdminWasteRequest(token, {
+        const { record, phoneDispatch } = await publishAdminWasteRequest(token, {
           canteenId: formCanteenId,
           wasteType: formWasteType,
           quantity: qty,
@@ -556,11 +780,21 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
           collectionInstructions: formInstructions.trim(),
           photoPath: formPhotoPath || undefined,
           adminName: user?.name,
+          linkUnrequestedLogs: formLinkUnrequested || undefined,
         });
         setIsPublishModalOpen(false);
+        setFormLinkUnrequested(false);
         setRecords((prev) => [record, ...prev]);
         setSection('records');
-        setNoticeMessage(`${t('adminPublishSuccessNotice')} (${record.request_code})`);
+        let smsNote = '';
+        if (phoneDispatch) {
+          if (phoneDispatch.configured) {
+            smsNote = ` · SMS alerts sent to ${phoneDispatch.sentCount}/${phoneDispatch.totalWithPhone} collector phone(s).`;
+          } else if (phoneDispatch.totalWithPhone > 0) {
+            smsNote = ` · In-app & email alerts sent (${phoneDispatch.totalWithPhone} collector phone(s) ready once TWILIO_* env vars are added).`;
+          }
+        }
+        setNoticeMessage(`${t('adminPublishSuccessNotice')} (${record.request_code})${smsNote}`);
       }
 
       window.setTimeout(() => setNoticeMessage(null), 5000);
@@ -577,6 +811,73 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
       }
     } finally {
       setIsSavingRequest(false);
+    }
+  }
+
+  function openEntryModal(rec: WasteManagementRecord) {
+    setEntryRecord(rec);
+    setEntryQty(String(rec.collected_quantity ?? rec.quantity));
+    setEntryRemarks(rec.collector_remarks || '');
+    setEntryPhotoPath(rec.completion_photo_path || '');
+    setEntryMarkCompleted(true);
+    setErrorMessage(null);
+  }
+
+  async function handleEntryPhotoChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsUploadingEntryPhoto(true);
+    setErrorMessage(null);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error('missing_token');
+      const photoPath = await uploadWastePhoto(token, file);
+      setEntryPhotoPath(photoPath);
+    } catch (err) {
+      const code = err instanceof Error ? err.message : '';
+      if (code === 'image_too_large') {
+        setErrorMessage(t('imageTooLargeError'));
+      } else if (code === 'invalid_image_type') {
+        setErrorMessage(t('imageTypeError'));
+      } else {
+        setErrorMessage(t('errorGeneric'));
+      }
+    } finally {
+      setIsUploadingEntryPhoto(false);
+      e.target.value = '';
+    }
+  }
+
+  async function handleEntrySubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!entryRecord || !user) return;
+    const numericQty = Number(entryQty);
+    if (!Number.isFinite(numericQty) || numericQty <= 0) {
+      setErrorMessage(t('errorGeneric'));
+      return;
+    }
+
+    setIsSavingEntry(true);
+    setErrorMessage(null);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error('missing_token');
+      const { record } = await submitWasteCollectionEntry(token, entryRecord.id, {
+        collectedQuantity: numericQty,
+        remarks: entryRemarks.trim(),
+        completionPhotoPath: entryPhotoPath || undefined,
+        markCompleted: entryMarkCompleted,
+        verifiedBy: user.name,
+      });
+      setRecords((prev) => prev.map((r) => (r.id === record.id ? record : r)));
+      setEntryRecord(null);
+      setNoticeMessage(`${t('wasteEntrySavedNotice')} (${record.request_code})`);
+      window.setTimeout(() => setNoticeMessage(null), 4000);
+      void loadDashboard(true);
+    } catch {
+      setErrorMessage(t('errorGeneric'));
+    } finally {
+      setIsSavingEntry(false);
     }
   }
 
@@ -648,6 +949,18 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
           }`}
         >
           {t('wasteAnalyticsTab')}
+        </button>
+        <button
+          type="button"
+          onClick={() => setSection('sustainability')}
+          className={`min-h-[40px] px-4 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+            section === 'sustainability'
+              ? 'bg-[#1B6B4A] text-white'
+              : 'text-[#5A6275] hover:text-[#1B6B4A]'
+          }`}
+        >
+          <Leaf className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>{t('adminSustainabilityTab')}</span>
         </button>
         <button
           type="button"
@@ -731,10 +1044,10 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
       {/* SECTION 1: MONITORING, ANALYTICS & TRENDS */}
       {section === 'analytics' && analytics && (
         <div className="space-y-6">
-          {/* Live Request Status Monitoring (all 8 required monitoring counters, clickable to filter) */}
+          {/* Live Request Status Monitoring (clickable to filter) */}
           <section className="bg-white border border-[#E4DDD0] rounded-3xl p-5 space-y-3">
             <h2 className="text-sm font-bold text-[#17378C]">{t('adminMonitoringHeading')}</h2>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
               <button
                 type="button"
                 onClick={() => jumpToFilteredStatus('')}
@@ -787,6 +1100,28 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
                 <p className="text-xs font-semibold text-[#1B6B4A]">{t('monitorCollected')}</p>
                 <p className="text-2xl font-bold text-[#1B6B4A] mt-1 tabular-nums">
                   {analytics.statusCounts.collected}
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => jumpToFilteredStatus('composting')}
+                className="text-left bg-[#E8F5E9]/70 hover:bg-[#E8F5E9] border border-[#1B6B4A]/30 rounded-2xl p-3.5 transition-colors cursor-pointer"
+              >
+                <p className="text-xs font-semibold text-[#1B6B4A]">{t('monitorComposting')}</p>
+                <p className="text-2xl font-bold text-[#1B6B4A] mt-1 tabular-nums">
+                  {analytics.statusCounts.composting}
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => jumpToFilteredStatus('delivered_to_garden')}
+                className="text-left bg-[#E0F2F1]/70 hover:bg-[#E0F2F1] border border-[#0F5E59]/30 rounded-2xl p-3.5 transition-colors cursor-pointer"
+              >
+                <p className="text-xs font-semibold text-[#0F5E59]">{t('monitorGardenDelivered')}</p>
+                <p className="text-2xl font-bold text-[#0F5E59] mt-1 tabular-nums">
+                  {analytics.statusCounts.deliveredToGarden}
                 </p>
               </button>
 
@@ -1030,6 +1365,462 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
         </div>
       )}
 
+      {/* SECTION 1B: SUSTAINABILITY DASHBOARD & ADMIN LOGGING */}
+      {section === 'sustainability' && analytics && (
+        <div className="space-y-6">
+          <div className="bg-gradient-to-r from-[#1B6B4A]/10 via-[#E0F2F1]/60 to-[#E9EFFB]/60 border border-[#1B6B4A]/25 rounded-3xl p-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-[#1B6B4A] flex items-center gap-2">
+                <Leaf className="w-5 h-5" aria-hidden="true" />
+                <span>{t('adminSustainabilityTitle')}</span>
+              </h2>
+              <p className="text-xs text-[#5A6275] mt-1">{t('adminSustainabilityHelper')}</p>
+            </div>
+            <div className="text-xs font-bold text-[#1B6B4A] bg-white border border-[#1B6B4A]/25 rounded-full px-4 py-2 tabular-nums">
+              {analytics.sustainability.diversionRatePercent}% {t('kpiCompostDiversion')}
+            </div>
+          </div>
+
+          {/* Sustainability KPI Row */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <div className="bg-white border border-[#E4DDD0] rounded-2xl p-4">
+              <p className="text-xs font-semibold text-[#5A6275] flex items-center gap-1.5">
+                <Utensils className="w-3.5 h-3.5 text-[#17378C]" aria-hidden="true" />
+                <span>{t('kpiTrayReturns')}</span>
+              </p>
+              <p className="text-2xl font-bold text-[#17378C] mt-1 tabular-nums">
+                {analytics.sustainability.totalTrayReturns}
+              </p>
+              <p className="text-xs text-[#5A6275] mt-1 tabular-nums">
+                {analytics.sustainability.traysWithLeftovers} {t('trayLeftoverLabel').toLowerCase()}
+              </p>
+            </div>
+
+            <div className="bg-white border border-[#E4DDD0] rounded-2xl p-4">
+              <p className="text-xs font-semibold text-[#5A6275] flex items-center gap-1.5">
+                <Droplets className="w-3.5 h-3.5 text-[#0E7490]" aria-hidden="true" />
+                <span>{t('kpiWaterUsage')}</span>
+              </p>
+              <p className="text-2xl font-bold text-[#155E75] mt-1 tabular-nums">
+                {analytics.sustainability.totalWaterLiters} L
+              </p>
+              <p className="text-xs text-[#5A6275] mt-1 tabular-nums">
+                {analytics.sustainability.todayWaterLiters} L today ·{' '}
+                {analytics.sustainability.avgWaterPerTray} L/{t('waterTraysUnit')} (
+                {analytics.sustainability.totalTraysWashed})
+              </p>
+            </div>
+
+            <div className="bg-white border border-[#E4DDD0] rounded-2xl p-4">
+              <p className="text-xs font-semibold text-[#5A6275] flex items-center gap-1.5">
+                <Recycle className="w-3.5 h-3.5 text-[#1B6B4A]" aria-hidden="true" />
+                <span>{t('kpiCompostDiversion')}</span>
+              </p>
+              <p className="text-2xl font-bold text-[#1B6B4A] mt-1 tabular-nums">
+                {analytics.sustainability.compostDivertedKg} kg ({analytics.sustainability.diversionRatePercent}%)
+              </p>
+              <p className="text-xs text-[#5A6275] mt-1 tabular-nums">
+                {analytics.sustainability.totalFoodWasteLoggedKg} kg · {analytics.sustainability.compostingCount}{' '}
+                {t('wasteStatusComposting')}
+              </p>
+            </div>
+
+            <div className="bg-white border border-[#E4DDD0] rounded-2xl p-4">
+              <p className="text-xs font-semibold text-[#5A6275] flex items-center gap-1.5">
+                <Sprout className="w-3.5 h-3.5 text-[#0F5E59]" aria-hidden="true" />
+                <span>{t('kpiGardenDeliveries')}</span>
+              </p>
+              <p className="text-2xl font-bold text-[#0F5E59] mt-1 tabular-nums">
+                {analytics.sustainability.gardenDeliveredCount}
+              </p>
+              <p className="text-xs text-[#5A6275] mt-1">
+                {t('wasteStatusDeliveredGarden')}
+              </p>
+            </div>
+          </div>
+
+          {/* Canteen Threshold Gauges & Controls */}
+          <section className="bg-white border border-[#E4DDD0] rounded-3xl p-5 space-y-4">
+            <div className="flex items-center gap-2">
+              <Gauge className="w-4 h-4 text-[#17378C]" aria-hidden="true" />
+              <h3 className="text-sm font-bold text-[#17378C]">{t('adminThresholdsTitle')}</h3>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {(thresholds.length > 0 ? thresholds : analytics.sustainability.canteenThresholds).map((th) => (
+                <div
+                  key={th.canteen_id}
+                  className={`rounded-2xl border p-4 space-y-3 ${
+                    th.threshold_met
+                      ? 'bg-[#FFF9ED] border-[#E5A11E]/50'
+                      : 'bg-[#FAF7F0] border-[#E4DDD0]'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-bold text-[#1B243B]">{th.canteen_name}</p>
+                      <p className="text-xs text-[#5A6275] tabular-nums">
+                        {th.accumulated_kg} / {th.threshold_kg} {t('wasteUnitKg')} ({th.unrequested_count})
+                      </p>
+                    </div>
+                    <span
+                      className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold border ${
+                        th.threshold_met
+                          ? 'bg-[#FFF3D6] text-[#9A630A] border-[#E5A11E]/40'
+                          : 'bg-[#DCF0E6] text-[#1B6B4A] border-[#1B6B4A]/25'
+                      }`}
+                    >
+                      {th.threshold_met ? t('thresholdMetBadge') : t('thresholdContinueBadge')}
+                    </span>
+                  </div>
+
+                  <div className="w-full h-2 rounded-full bg-white border border-[#E4DDD0] overflow-hidden">
+                    <div
+                      className={`h-full transition-all ${
+                        th.threshold_met ? 'bg-[#E5A11E]' : 'bg-[#1B6B4A]'
+                      }`}
+                      style={{ width: `${Math.min(100, th.progress_percent)}%` }}
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <label className="text-[11px] font-semibold text-[#5A6275]">
+                        {t('thresholdLimitLabel')}:
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="5000"
+                        step="0.5"
+                        value={thresholdEdits[th.canteen_id] ?? String(th.threshold_kg)}
+                        onChange={(e) =>
+                          setThresholdEdits((prev) => ({ ...prev, [th.canteen_id]: e.target.value }))
+                        }
+                        className="w-20 min-h-[34px] px-2.5 py-1 text-xs bg-white border border-[#E4DDD0] rounded-lg text-[#1B243B] tabular-nums"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingThresholdCanteenId === th.canteen_id}
+                        onClick={() => void handleSaveThreshold(th.canteen_id)}
+                        className="min-h-[34px] px-3 py-1 rounded-lg border border-[#17378C]/25 bg-white hover:bg-[#E9EFFB] text-xs font-semibold text-[#17378C] cursor-pointer disabled:opacity-50"
+                      >
+                        {t('thresholdSaveBtn')}
+                      </button>
+                    </div>
+
+                    {th.threshold_met && (
+                      <button
+                        type="button"
+                        onClick={() => openPublishFromThreshold(th)}
+                        className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-[#17378C] hover:bg-[#10286B] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{t('thresholdRequestPickupBtn')}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Admin Record Water & Food Waste Forms */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <form
+              onSubmit={handleAdminWaterSubmit}
+              className="bg-white border border-[#E4DDD0] rounded-3xl p-5 space-y-4"
+            >
+              <div className="flex items-start gap-2.5">
+                <Droplets className="w-5 h-5 text-[#0E7490] mt-0.5 shrink-0" aria-hidden="true" />
+                <div>
+                  <h3 className="text-sm font-bold text-[#17378C]">{t('adminRecordWaterTitle')}</h3>
+                  <p className="text-xs text-[#5A6275] mt-0.5">{t('waterUsageHelper')}</p>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-[#5A6275]">
+                  {t('adminAddWasteCanteenLabel')}
+                </label>
+                <select
+                  required
+                  value={adminLogCanteenId}
+                  onChange={(e) => setAdminLogCanteenId(e.target.value)}
+                  className="w-full min-h-[40px] px-3 py-1.5 text-xs bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B]"
+                >
+                  {canteens.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-[#5A6275]">
+                    {t('waterTraysWashedLabel')}
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min="0"
+                    max="10000"
+                    value={waterTrays}
+                    onChange={(e) => setWaterTrays(e.target.value)}
+                    placeholder="e.g. 85"
+                    className="w-full min-h-[40px] px-3 py-1.5 text-xs bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B] tabular-nums"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-[#5A6275]">
+                    {t('waterLitersLabel')}
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min="0.5"
+                    max="50000"
+                    step="0.5"
+                    value={waterLiters}
+                    onChange={(e) => setWaterLiters(e.target.value)}
+                    placeholder="e.g. 120"
+                    className="w-full min-h-[40px] px-3 py-1.5 text-xs bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B] tabular-nums"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-[#5A6275]">
+                    {t('waterMethodLabel')}
+                  </label>
+                  <select
+                    value={waterMethod}
+                    onChange={(e) => setWaterMethod(e.target.value as WaterWashMethod)}
+                    className="w-full min-h-[40px] px-3 py-1.5 text-xs bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B]"
+                  >
+                    <option value="eco_rinse">{t('waterMethodEcoRinse')}</option>
+                    <option value="standard_wash">{t('waterMethodStandard')}</option>
+                    <option value="recycled_greywater">{t('waterMethodRecycled')}</option>
+                  </select>
+                </div>
+              </div>
+
+              <input
+                type="text"
+                maxLength={250}
+                value={waterNotes}
+                onChange={(e) => setWaterNotes(e.target.value)}
+                placeholder={t('waterNotesPlaceholder')}
+                className="w-full min-h-[40px] px-3 py-1.5 text-xs bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B]"
+              />
+
+              <button
+                type="submit"
+                disabled={isSavingWater || !adminLogCanteenId || !waterTrays || !waterLiters}
+                className="min-h-[40px] px-4 py-2 rounded-full bg-[#155E75] hover:bg-[#0E4A5C] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Droplets className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isSavingWater ? t('wasteSaving') : t('waterSaveLogBtn')}</span>
+              </button>
+            </form>
+
+            <form
+              onSubmit={handleAdminFoodWasteSubmit}
+              className="bg-white border border-[#E4DDD0] rounded-3xl p-5 space-y-4"
+            >
+              <div className="flex items-start gap-2.5">
+                <Recycle className="w-5 h-5 text-[#1B6B4A] mt-0.5 shrink-0" aria-hidden="true" />
+                <div>
+                  <h3 className="text-sm font-bold text-[#17378C]">{t('adminRecordWasteTitle')}</h3>
+                  <p className="text-xs text-[#5A6275] mt-0.5">{t('dailyFoodWasteHelper')}</p>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-[#5A6275]">
+                  {t('adminAddWasteCanteenLabel')}
+                </label>
+                <select
+                  required
+                  value={adminLogCanteenId}
+                  onChange={(e) => setAdminLogCanteenId(e.target.value)}
+                  className="w-full min-h-[40px] px-3 py-1.5 text-xs bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B]"
+                >
+                  {canteens.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-[#5A6275]">
+                    {t('foodWasteSourceLabel')}
+                  </label>
+                  <select
+                    value={foodSource}
+                    onChange={(e) => setFoodSource(e.target.value as FoodWasteLogSource)}
+                    className="w-full min-h-[40px] px-3 py-1.5 text-xs bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B]"
+                  >
+                    <option value="returned_trays">{t('foodWasteSourceTrays')}</option>
+                    <option value="kitchen_prep">{t('foodWasteSourcePrep')}</option>
+                    <option value="unsold_food">{t('foodWasteSourceUnsold')}</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-[#5A6275]">
+                    {t('wasteTypeLabel')}
+                  </label>
+                  <select
+                    value={foodWasteType}
+                    onChange={(e) => setFoodWasteType(e.target.value as WasteCategory)}
+                    className="w-full min-h-[40px] px-3 py-1.5 text-xs bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B]"
+                  >
+                    <option value="compostable">{t('wasteTypeCompostable')}</option>
+                    <option value="solid">{t('wasteTypeSolid')}</option>
+                    <option value="recyclable">{t('wasteTypeRecyclable')}</option>
+                    <option value="liquid">{t('wasteTypeLiquid')}</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-[#5A6275]">
+                    {t('foodWasteWeightLabel')}
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min="0.1"
+                    max="2000"
+                    step="0.1"
+                    value={foodWeightKg}
+                    onChange={(e) => setFoodWeightKg(e.target.value)}
+                    placeholder="e.g. 5.5"
+                    className="w-full min-h-[40px] px-3 py-1.5 text-xs bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B] tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <input
+                type="text"
+                maxLength={250}
+                value={foodNotes}
+                onChange={(e) => setFoodNotes(e.target.value)}
+                placeholder={t('foodWasteNotesPlaceholder')}
+                className="w-full min-h-[40px] px-3 py-1.5 text-xs bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B]"
+              />
+
+              <button
+                type="submit"
+                disabled={isSavingFoodWaste || !adminLogCanteenId || !foodWeightKg}
+                className="min-h-[40px] px-4 py-2 rounded-full bg-[#1B6B4A] hover:bg-[#15563B] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Recycle className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isSavingFoodWaste ? t('wasteSaving') : t('foodWasteSaveBtn')}</span>
+              </button>
+            </form>
+          </div>
+
+          {/* Sustainability Recent Logs Grid */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <section className="bg-white border border-[#E4DDD0] rounded-3xl p-5 space-y-3">
+              <h3 className="text-sm font-bold text-[#17378C]">{t('waterRecentLogsTitle')}</h3>
+              {waterLogs.length === 0 ? (
+                <p className="text-xs text-[#5A6275]">{t('waterLogsEmpty')}</p>
+              ) : (
+                <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                  {waterLogs.slice(0, 15).map((log) => (
+                    <div
+                      key={log.id}
+                      className="rounded-2xl border border-[#E4DDD0] bg-[#FAF7F0] px-3.5 py-2.5 text-xs space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[#155E75] tabular-nums">
+                          {log.water_liters} L · {log.trays_washed} {t('waterTraysUnit')}
+                        </span>
+                        <span className="text-[#5A6275] tabular-nums">{log.log_date}</span>
+                      </div>
+                      <p className="text-[#1B243B] font-semibold">
+                        {log.canteen_name} · {getWaterMethodLabel(log.wash_method)}
+                      </p>
+                      <p className="text-[#5A6275]">
+                        {log.staff_name}
+                        {log.notes ? ` · ${log.notes}` : ''}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className="bg-white border border-[#E4DDD0] rounded-3xl p-5 space-y-3">
+              <h3 className="text-sm font-bold text-[#17378C]">{t('foodWasteRecentTitle')}</h3>
+              {foodWasteLogs.length === 0 ? (
+                <p className="text-xs text-[#5A6275]">{t('foodWasteLogsEmpty')}</p>
+              ) : (
+                <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                  {foodWasteLogs.slice(0, 15).map((log) => (
+                    <div
+                      key={log.id}
+                      className="rounded-2xl border border-[#E4DDD0] bg-[#FAF7F0] px-3.5 py-2.5 text-xs space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[#1B6B4A] tabular-nums">
+                          {log.weight_kg} {t('wasteUnitKg')} · {getFoodWasteSourceLabel(log.source)}
+                        </span>
+                        {log.linked_request_id ? (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#DCF0E6] text-[#1B6B4A]">
+                            {t('foodWasteRequestedBadge')}
+                          </span>
+                        ) : (
+                          <span className="text-[#5A6275] tabular-nums">{log.log_date}</span>
+                        )}
+                      </div>
+                      <p className="text-[#1B243B] font-semibold">
+                        {log.canteen_name} · {getWasteTypeLabel(log.waste_type)}
+                      </p>
+                      <p className="text-[#5A6275]">
+                        {log.staff_name}
+                        {log.notes ? ` · ${log.notes}` : ''}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className="bg-white border border-[#E4DDD0] rounded-3xl p-5 space-y-3">
+              <h3 className="text-sm font-bold text-[#17378C]">{t('recentTrayReturnsTitle')}</h3>
+              {trayReturns.length === 0 ? (
+                <p className="text-xs text-[#5A6275]">{t('trayReturnsEmpty')}</p>
+              ) : (
+                <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                  {trayReturns.slice(0, 15).map((tr) => (
+                    <div
+                      key={tr.order_id}
+                      className="rounded-2xl border border-[#E4DDD0] bg-[#FAF7F0] px-3.5 py-2.5 text-xs space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[#17378C] tabular-nums">
+                          #{tr.order_number} · {tr.student_name}
+                        </span>
+                        <span className="font-semibold text-[#1B6B4A]">
+                          {getLeftoverLabel(tr.leftover_level)}
+                        </span>
+                      </div>
+                      <p className="text-[#5A6275] tabular-nums">
+                        {formatDateTime(tr.returned_at)}
+                        {tr.notes ? ` · ${tr.notes}` : ''}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        </div>
+      )}
+
       {/* SECTION 2: REQUESTS & COLLECTION HISTORY */}
       {section === 'records' && (
         <div className="space-y-4">
@@ -1102,6 +1893,8 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
                 <option value="accepted">{t('wasteStatusAccepted')}</option>
                 <option value="on_the_way">{t('wasteStatusOnTheWay')}</option>
                 <option value="collected">{t('wasteStatusCollected')}</option>
+                <option value="composting">{t('wasteStatusComposting')}</option>
+                <option value="delivered_to_garden">{t('wasteStatusDeliveredGarden')}</option>
                 <option value="completed">{t('wasteStatusCompleted')}</option>
                 <option value="cancelled">{t('wasteStatusCancelled')}</option>
               </select>
@@ -1246,22 +2039,41 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
                           </>
                         )}
 
-                        {/* Admin reviews proof & marks Collected request as Completed */}
-                        {rec.status === 'collected' && (
+                        {/* Admin/Staff can log collected weight & remarks on accepted/on_the_way/collected/composting/garden records */}
+                        {(rec.status === 'accepted' ||
+                          rec.status === 'on_the_way' ||
+                          rec.status === 'collected' ||
+                          rec.status === 'composting' ||
+                          rec.status === 'delivered_to_garden') && (
                           <button
                             type="button"
-                            disabled={completingId === rec.id}
-                            onClick={() => void handleCompleteRecord(rec)}
-                            className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-[#1B6B4A] hover:bg-[#15563B] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            onClick={() => openEntryModal(rec)}
+                            className="min-h-[38px] px-3.5 py-1.5 rounded-full border border-[#17378C]/30 bg-[#E9EFFB] hover:bg-[#17378C] hover:text-white text-[#17378C] text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                           >
-                            <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>
-                              {completingId === rec.id
-                                ? t('adminCompletingBtn')
-                                : t('adminMarkCompletedBtn')}
-                            </span>
+                            <ClipboardEdit className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{t('wasteLogEntryBtn')}</span>
                           </button>
                         )}
+
+                        {/* Admin reviews proof & marks Collected / Composting / Garden Delivered request as Completed */}
+                        {(rec.status === 'collected' ||
+                          rec.status === 'composting' ||
+                          rec.status === 'delivered_to_garden') &&
+                          rec.collected_quantity !== null && (
+                            <button
+                              type="button"
+                              disabled={completingId === rec.id}
+                              onClick={() => void handleCompleteRecord(rec)}
+                              className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-[#1B6B4A] hover:bg-[#15563B] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>
+                                {completingId === rec.id
+                                  ? t('adminCompletingBtn')
+                                  : t('adminMarkCompletedBtn')}
+                              </span>
+                            </button>
+                          )}
                       </div>
                     </div>
 
@@ -1328,6 +2140,19 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
                             <span className="inline-flex items-center gap-1 text-[#1B6B4A] font-semibold tabular-nums">
                               <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                               {t('adminCollectedAtLabel')}: {formatDateTime(rec.collected_at)}
+                            </span>
+                          )}
+                          {rec.composted_at && (
+                            <span className="inline-flex items-center gap-1 text-[#1B6B4A] font-semibold tabular-nums">
+                              <Recycle className="w-3.5 h-3.5" aria-hidden="true" />
+                              {t('collectorCompostedAtLabel')}: {formatDateTime(rec.composted_at)}
+                            </span>
+                          )}
+                          {rec.garden_delivered_at && (
+                            <span className="inline-flex items-center gap-1 text-[#0F5E59] font-semibold tabular-nums">
+                              <Sprout className="w-3.5 h-3.5" aria-hidden="true" />
+                              {t('collectorGardenDeliveredAtLabel')}: {formatDateTime(rec.garden_delivered_at)}
+                              {rec.garden_location ? ` (${rec.garden_location})` : ''}
                             </span>
                           )}
                         </div>
@@ -1849,6 +2674,134 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
                       ? t('adminSaveChanges')
                       : t('adminPublishWasteBtn')}
                 </span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Admin Collection Entry Modal (weight, remarks, proof photo, mark completed) */}
+      {entryRecord && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => !isSavingEntry && setEntryRecord(null)}
+        >
+          <form
+            onSubmit={handleEntrySubmit}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white border border-[#E4DDD0] rounded-3xl p-6 space-y-4 shadow-2xl my-auto"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-lg font-bold text-[#17378C]">
+                  {t('wasteLogEntryTitle')} · {entryRecord.request_code}
+                </h3>
+                <p className="text-xs text-[#5A6275] mt-0.5">
+                  {entryRecord.canteen_name} · {entryRecord.pickup_location}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingEntry}
+                onClick={() => setEntryRecord(null)}
+                aria-label={t('cancel')}
+                className="w-8 h-8 rounded-full bg-[#FAF7F0] text-[#5A6275] flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="admin-entry-qty" className="block text-xs font-semibold text-[#5A6275]">
+                {t('collectorCollectedQtyLabel')} (
+                {entryRecord.unit === 'liters' ? t('wasteUnitLiters') : t('wasteUnitKg')})
+              </label>
+              <input
+                id="admin-entry-qty"
+                type="number"
+                required
+                min="0.1"
+                max="10000"
+                step="0.1"
+                value={entryQty}
+                onChange={(e) => setEntryQty(e.target.value)}
+                className="w-full min-h-[44px] px-3 py-2 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B] tabular-nums"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="admin-entry-remarks" className="block text-xs font-semibold text-[#5A6275]">
+                {t('collectorRemarksLabel')}
+              </label>
+              <textarea
+                id="admin-entry-remarks"
+                rows={3}
+                maxLength={500}
+                value={entryRemarks}
+                onChange={(e) => setEntryRemarks(e.target.value)}
+                placeholder={t('wasteEntryRemarksPlaceholder')}
+                className="w-full px-3 py-2 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B]"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#E4DDD0] bg-[#FAF7F0] hover:bg-[#E9EFFB] text-xs font-semibold text-[#17378C] cursor-pointer">
+                <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>
+                  {isUploadingEntryPhoto ? t('wasteUploadingPhoto') : t('collectorProofPhotoLabel')}
+                </span>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={(e) => void handleEntryPhotoChange(e)}
+                  disabled={isUploadingEntryPhoto}
+                  className="sr-only"
+                />
+              </label>
+              {entryPhotoPath && (
+                <div className="flex items-center gap-2 text-xs text-[#1B6B4A] font-semibold">
+                  <img
+                    src={entryPhotoPath}
+                    alt="Completion proof"
+                    className="w-10 h-10 rounded-lg object-cover border border-[#E4DDD0]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setEntryPhotoPath('')}
+                    className="text-[#C03B2B] hover:underline cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <label className="flex items-center gap-2 text-xs font-semibold text-[#1B243B] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={entryMarkCompleted}
+                onChange={(e) => setEntryMarkCompleted(e.target.checked)}
+                className="rounded border-[#D6CCBC] text-[#1B6B4A] focus:ring-[#1B6B4A]"
+              />
+              <span>{t('wasteEntryMarkCompletedLabel')}</span>
+            </label>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isSavingEntry}
+                onClick={() => setEntryRecord(null)}
+                className="min-h-[42px] px-4 py-2 rounded-full border border-[#E4DDD0] text-xs font-semibold text-[#5A6275] cursor-pointer"
+              >
+                {t('cancel')}
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingEntry || isUploadingEntryPhoto || !entryQty}
+                className="min-h-[42px] px-5 py-2 rounded-full bg-[#1B6B4A] hover:bg-[#15563B] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isSavingEntry ? t('wasteSaving') : t('wasteSaveEntryBtn')}</span>
               </button>
             </div>
           </form>

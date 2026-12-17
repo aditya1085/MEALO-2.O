@@ -193,3 +193,58 @@ export function formatOrderEstimatedPrep(
   }
   return language === 'hi' ? 'तुरंत उपलब्ध (0–2 मिनट)' : 'Available Instantly (0–2 Minutes)';
 }
+
+export function formatClockTime(timestampMs: number, language: Language): string {
+  if (!Number.isFinite(timestampMs)) return '--:--';
+  return new Date(timestampMs).toLocaleTimeString(language === 'hi' ? 'hi-IN' : 'en-IN', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+export function computeCartLiveEta(
+  basePrepMinutes: number,
+  hasMadeToOrder: boolean,
+  totalUnits: number,
+  queueWaitMinutes: number,
+  nowMs: number = Date.now()
+): { totalMinutes: number; readyAtMs: number; clockLabel: string } {
+  const baseMins = hasMadeToOrder ? Math.max(1, Math.round(basePrepMinutes)) : 2;
+  const bulkBuffer = totalUnits > 3 ? Math.min(8, Math.floor((totalUnits - 2) / 2)) : 0;
+  const queueBuffer = Math.max(0, Math.round(queueWaitMinutes || 0));
+  const totalMinutes = Math.max(1, Math.min(180, baseMins + bulkBuffer + queueBuffer));
+  const readyAtMs = nowMs + totalMinutes * 60_000;
+  return {
+    totalMinutes,
+    readyAtMs,
+    clockLabel: new Date(readyAtMs).toLocaleTimeString('en-IN', {
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    }),
+  };
+}
+
+export function computeLiveRemainingFromIso(
+  estimatedReadyAtIso: string | null | undefined,
+  fallbackMinutes: number,
+  nowMs: number
+): { remainingMinutes: number; remainingSecondsTotal: number; readyAtMs: number } {
+  const parsed = estimatedReadyAtIso ? Date.parse(estimatedReadyAtIso) : Number.NaN;
+  if (Number.isFinite(parsed)) {
+    const diffMs = Math.max(0, parsed - nowMs);
+    return {
+      remainingMinutes: Math.max(0, Math.ceil(diffMs / 60_000)),
+      remainingSecondsTotal: Math.max(0, Math.ceil(diffMs / 1000)),
+      readyAtMs: parsed,
+    };
+  }
+  const mins = Math.max(0, Math.round(fallbackMinutes || 0));
+  return {
+    remainingMinutes: mins,
+    remainingSecondsTotal: mins * 60,
+    readyAtMs: nowMs + mins * 60_000,
+  };
+}
+

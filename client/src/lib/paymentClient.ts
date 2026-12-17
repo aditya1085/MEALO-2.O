@@ -1,6 +1,7 @@
 // Client-side authenticated Direct UPI confirmation and merchant bank/QR configuration API helpers.
 
 import type { Language } from '../i18n';
+import { makeIdempotencyKey } from './orderEngineClient';
 import type {
   AdminPaymentLedgerResponse,
   MerchantSettlementAccount,
@@ -24,7 +25,7 @@ export async function fetchPaymentConfig(idToken: string | null): Promise<Paymen
 export async function confirmDirectUpiPayment(params: {
   idToken: string;
   pendingOrderId: string;
-  utr: string;
+  utr?: string;
   language: Language;
 }): Promise<{
   paymentRef: string;
@@ -36,10 +37,11 @@ export async function confirmDirectUpiPayment(params: {
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${params.idToken}`,
+      'Idempotency-Key': makeIdempotencyKey(`upi_${params.pendingOrderId}`),
     },
     body: JSON.stringify({
       pendingOrderId: params.pendingOrderId,
-      utr: params.utr,
+      utr: params.utr?.trim() || '',
       language: params.language,
     }),
   });

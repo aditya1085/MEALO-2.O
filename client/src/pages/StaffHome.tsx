@@ -30,12 +30,22 @@ import {
   toggleMenuAvailability,
   triggerOrderNotification,
 } from '../lib/firestoreApi';
+import {
+  cancelAndRefundOrderOnEngine,
+  fetchQueueInsights,
+  makeIdempotencyKey,
+  syncOrderToEngine,
+  transitionOrderOnEngine,
+} from '../lib/orderEngineClient';
 import { fetchPaymentConfig } from '../lib/paymentClient';
 import type {
+  KitchenBatchSummary,
   MenuItem,
   MerchantSettlementAccount,
   OrderNotificationDelivery,
+  OrderQueueInsight,
   OrderRecord,
+  OrderRefundRecord,
   OrderStatus,
   WasteReason,
   WasteRecord,
@@ -46,7 +56,7 @@ interface StaffHomeProps {
 }
 
 export function StaffHome({ onLogout }: StaffHomeProps) {
-  const { user, getIdToken } = useAuth();
+  const { user, getIdToken, refreshProfile } = useAuth();
   const { language, t } = useLanguage();
 
   const [activeTab, setActiveTab] = useState<'queue' | 'soldout' | 'walkin' | 'waste'>('queue');
@@ -54,6 +64,7 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
   const [pendingOrders, setPendingOrders] = useState<OrderRecord[]>([]);
   const [isOrdersLoading, setIsOrdersLoading] = useState(true);
   const [ordersError, setOrdersError] = useState<string | null>(null);
+  const [ordersSuccess, setOrdersSuccess] = useState<string | null>(null);
   const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [highlightedIds, setHighlightedIds] = useState<Set<string>>(new Set());
@@ -74,9 +85,17 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
   const [isWasteLoading, setIsWasteLoading] = useState(true);
   const [isSavingWaste, setIsSavingWaste] = useState(false);
   const [wasteError, setWasteError] = useState<string | null>(null);
+  const [insightsByOrderNumber, setInsightsByOrderNumber] = useState<
+    Record<string, OrderQueueInsight>
+  >({});
+  const [kitchenBatches, setKitchenBatches] = useState<KitchenBatchSummary[]>([]);
+  const [refundsByOrderNumber, setRefundsByOrderNumber] = useState<
+    Record<string, OrderRefundRecord>
+  >({});
 
   const seenOrderIdsRef = useRef<Set<string>>(new Set());
   const hasLoadedOrdersRef = useRef(false);
+  const syncedToEngineRef = useRef<Set<string>>(new Set());
 
   const loadMenu = useCallback(async () => {
     if (!user) return;
@@ -201,17 +220,68 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
     setPendingOrders(list);
   }, [user, getIdToken]);
 
+  const loadQueueInsights = useCallback(async () => {
+    if (!user) return;
+    const token = await getIdToken();
+    const snap = await fetchQueueInsights(token);
+    if (!snap) return;
+    const insightMap: Record<string, OrderQueueInsight> = {};
+    for (const item of snap.insights) {
+      insightMap[item.orderNumber] = item;
+    }
+    const refundMap: Record<string, OrderRefundRecord> = {};
+    for (const ref of snap.refunds) {
+      refundMap[ref.order_number] = ref;
+    }
+    setInsightsByOrderNumber(insightMap);
+    setKitchenBatches(snap.batches);
+    setRefundsByOrderNumber(refundMap);
+  }, [user, getIdToken]);
+
   useEffect(() => {
     void loadPendingOrders();
-  }, [loadPendingOrders, ordersRefreshKey]);
+    void loadQueueInsights();
+  }, [loadPendingOrders, loadQueueInsights, ordersRefreshKey]);
 
   useEffect(() => {
     if (!user) return;
     const timer = window.setInterval(() => {
       void loadPendingOrders();
-    }, 6000);
+      void loadQueueInsights();
+    }, 8000);
     return () => window.clearInterval(timer);
-  }, [user, loadPendingOrders]);
+  }, [user, loadPendingOrders, loadQueueInsights]);
+
+  // Backfill any live Firestore kitchen orders missing from the SQLite execution engine so Counter LED TV is complete.
+  useEffect(() => {
+    if (!user || firestoreOrders.length === 0) return;
+    const missing = firestoreOrders.filter(
+      (o) =>
+        (o.status === 'received' || o.status === 'preparing' || o.status === 'ready') &&
+        !insightsByOrderNumber[o.order_number] &&
+        !syncedToEngineRef.current.has(o.order_number)
+    );
+    if (missing.length === 0) return;
+
+    for (const o of missing) {
+      syncedToEngineRef.current.add(o.order_number);
+    }
+
+    void getIdToken().then(async (token) => {
+      if (!token) return;
+      await Promise.all(
+        missing.map((o) =>
+          syncOrderToEngine({
+            idToken: token,
+            order: o,
+            language,
+            emitEvent: false,
+          })
+        )
+      );
+      void loadQueueInsights();
+    });
+  }, [user, firestoreOrders, insightsByOrderNumber, getIdToken, language, loadQueueInsights]);
 
   const orders = useMemo<OrderRecord[]>(() => {
     const confirmedIds = new Set(firestoreOrders.map((o) => o.id));
@@ -224,10 +294,18 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
     return [...uniquePending, ...firestoreOrders];
   }, [firestoreOrders, pendingOrders]);
 
+  const showOrdersSuccess = useCallback((message: string) => {
+    setOrdersSuccess(message);
+    window.setTimeout(() => {
+      setOrdersSuccess((prev) => (prev === message ? null : prev));
+    }, 3500);
+  }, []);
+
   async function handleConfirmOrderPayment(order: OrderRecord) {
     if (!user) return;
     setBusyOrderId(order.id);
     setOrdersError(null);
+    setOrdersSuccess(null);
     try {
       if (isPendingServerOrder(order.id)) {
         const idToken = await getIdToken();
@@ -252,6 +330,7 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
           return;
         }
         setPendingOrders((prev) => prev.filter((o) => o.id !== order.id));
+        showOrdersSuccess(`${t('adminOrderAcceptedNotice')} (#${order.order_number})`);
         return;
       }
 
@@ -266,16 +345,25 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
         payment_method: confirmed.paymentMethod,
         payment_ref: confirmed.paymentRef,
       };
+      showOrdersSuccess(`${t('adminOrderAcceptedNotice')} (#${order.order_number})`);
 
-      void getIdToken().then((idToken) =>
-        triggerOrderNotification({
+      void getIdToken().then(async (idToken) => {
+        await syncOrderToEngine({
+          idToken,
+          order: updatedOrder,
+          language,
+          emitEvent: false,
+        });
+        await loadQueueInsights();
+        void triggerOrderNotification({
           idToken,
           order: updatedOrder,
           event: 'received',
           language,
-        })
-      );
+        });
+      });
     } catch {
+      void refreshProfile();
       setOrdersError(t('errorGeneric'));
     } finally {
       setBusyOrderId(null);
@@ -286,6 +374,7 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
     if (!user) return;
     setBusyOrderId(orderId);
     setOrdersError(null);
+    setOrdersSuccess(null);
     const targetOrder = orders.find((o) => o.id === orderId);
     const nextStatus: OrderStatus | null =
       currentStatus === 'received'
@@ -297,6 +386,23 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
             : null;
 
     try {
+      const idToken = await getIdToken();
+      if (targetOrder && idToken) {
+        const engineRes = await transitionOrderOnEngine({
+          idToken,
+          order: targetOrder,
+          targetStatus: nextStatus ?? undefined,
+          advance: true,
+          language,
+          idempotencyKey: makeIdempotencyKey(`adv_${targetOrder.order_number}_${currentStatus}`),
+        });
+        if (!engineRes.ok) {
+          setOrdersError(t('errorGeneric'));
+          setOrdersRefreshKey((k) => k + 1);
+          return;
+        }
+      }
+
       await advanceOrderStatus(orderId, currentStatus);
       setHighlightedIds((prev) => {
         if (!prev.has(orderId)) return prev;
@@ -311,20 +417,25 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
         return next;
       });
 
+      if (targetOrder) {
+        showOrdersSuccess(`${t('adminOrderAcceptedNotice')} (#${targetOrder.order_number})`);
+      }
+
+      void loadQueueInsights();
+
       if (
         targetOrder &&
         (nextStatus === 'preparing' || nextStatus === 'ready' || nextStatus === 'collected')
       ) {
-        void getIdToken().then((idToken) =>
-          triggerOrderNotification({
-            idToken,
-            order: { ...targetOrder, status: nextStatus },
-            event: nextStatus,
-            language,
-          })
-        );
+        void triggerOrderNotification({
+          idToken,
+          order: { ...targetOrder, status: nextStatus },
+          event: nextStatus,
+          language,
+        });
       }
     } catch {
+      void refreshProfile();
       setOrdersError(t('errorGeneric'));
     } finally {
       setBusyOrderId(null);
@@ -337,12 +448,33 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
     setOrdersError(null);
     const targetOrder = orders.find((o) => o.id === orderId);
     try {
+      const idToken = await getIdToken();
       if (isPendingServerOrder(orderId)) {
-        const idToken = await getIdToken();
         if (!idToken) throw new Error('missing_token');
         await cancelPendingOrder(orderId, idToken, language);
         setPendingOrders((prev) => prev.filter((o) => o.id !== orderId));
         return;
+      }
+
+      if (targetOrder && idToken) {
+        const engineRes = await cancelAndRefundOrderOnEngine({
+          idToken,
+          order: targetOrder,
+          reason: 'Cancelled by canteen staff',
+          language,
+          idempotencyKey: makeIdempotencyKey(`stcancel_${targetOrder.order_number}`),
+        });
+        if (!engineRes.ok) {
+          setOrdersError(t('errorGeneric'));
+          return;
+        }
+        if (engineRes.refund && engineRes.refund.refund_amount > 0) {
+          const refRecord = engineRes.refund;
+          setRefundsByOrderNumber((prev) => ({
+            ...prev,
+            [refRecord.order_number]: refRecord,
+          }));
+        }
       }
 
       await cancelOrder(orderId);
@@ -359,15 +491,15 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
         return next;
       });
 
+      void loadQueueInsights();
+
       if (targetOrder) {
-        void getIdToken().then((idToken) =>
-          triggerOrderNotification({
-            idToken,
-            order: { ...targetOrder, status: 'cancelled' },
-            event: 'cancelled',
-            language,
-          })
-        );
+        void triggerOrderNotification({
+          idToken,
+          order: { ...targetOrder, status: 'cancelled' },
+          event: 'cancelled',
+          language,
+        });
       }
     } catch {
       setOrdersError(t('errorGeneric'));
@@ -483,8 +615,15 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
       }
 
       setSavedWalkInOrder(result.order);
+      const idToken = await getIdToken();
+      await syncOrderToEngine({
+        idToken,
+        order: result.order,
+        language,
+        emitEvent: false,
+      });
+      void loadQueueInsights();
       if (customer.notifyEmail) {
-        const idToken = await getIdToken();
         const delivery = await triggerOrderNotification({
           idToken,
           order: result.order,
@@ -565,12 +704,17 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
           orders={orders}
           isLoading={isOrdersLoading}
           errorMessage={ordersError}
+          successMessage={ordersSuccess}
           highlightedIds={highlightedIds}
           pulsingNewIds={pulsingNewIds}
           busyOrderId={busyOrderId}
+          insightsByOrderNumber={insightsByOrderNumber}
+          kitchenBatches={kitchenBatches}
+          refundsByOrderNumber={refundsByOrderNumber}
           onRefresh={() => {
             setOrdersRefreshKey((k) => k + 1);
             void loadPendingOrders();
+            void loadQueueInsights();
           }}
           onConfirmPayment={(order) => void handleConfirmOrderPayment(order)}
           onAdvanceOrder={(orderId, currentStatus) => void handleAdvanceOrder(orderId, currentStatus)}

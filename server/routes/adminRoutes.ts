@@ -266,6 +266,12 @@ adminRouter.put(
     if (typeof body.gmailAutoOrderEmail === 'boolean') {
       updates.gmailAutoOrderEmail = body.gmailAutoOrderEmail;
     }
+    if (typeof body.gmailAutoEnabledAt === 'string') {
+      const rawEnabledAt = body.gmailAutoEnabledAt.trim().slice(0, 40);
+      if (rawEnabledAt && !Number.isNaN(Date.parse(rawEnabledAt))) {
+        updates.gmailAutoEnabledAt = rawEnabledAt;
+      }
+    }
     if (typeof body.lastSheetsSyncAt === 'string') {
       updates.lastSheetsSyncAt = body.lastSheetsSyncAt.trim().slice(0, 40);
     }

@@ -10,6 +10,8 @@ export type WasteRequestStatus =
   | 'accepted'
   | 'on_the_way'
   | 'collected'
+  | 'composting'
+  | 'delivered_to_garden'
   | 'completed'
   | 'cancelled';
 
@@ -18,8 +20,15 @@ export type WasteNotificationEvent =
   | 'request_submitted'
   | 'request_accepted'
   | 'request_collected'
+  | 'request_composting'
+  | 'request_garden_delivered'
   | 'request_completed'
-  | 'request_cancelled';
+  | 'request_cancelled'
+  | 'threshold_met';
+
+export type TrayLeftoverLevel = 'none' | 'light' | 'moderate' | 'heavy';
+export type WaterWashMethod = 'eco_rinse' | 'standard_wash' | 'recycled_greywater';
+export type FoodWasteLogSource = 'returned_trays' | 'kitchen_prep' | 'unsold_food';
 
 export interface CanteenRow {
   id: string;
@@ -83,12 +92,67 @@ export interface WasteRecordRow {
   assigned_at: string;
   accepted_at: string;
   collected_at: string;
+  composted_at: string;
+  garden_delivered_at: string;
+  garden_location: string;
   verified_at: string;
   verified_by: string;
   cancelled_at: string;
   cancelled_by: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface TrayReturnRow {
+  order_id: string;
+  order_number: string;
+  student_uid: string;
+  student_name: string;
+  canteen_id: string;
+  leftover_level: TrayLeftoverLevel;
+  notes: string;
+  returned_at: string;
+}
+
+export interface DishwashingWaterLogRow {
+  id: string;
+  canteen_id: string;
+  canteen_name: string;
+  staff_uid: string;
+  staff_name: string;
+  trays_washed: number;
+  water_liters: number;
+  wash_method: WaterWashMethod;
+  notes: string;
+  log_date: string;
+  created_at: string;
+}
+
+export interface CanteenThresholdSummary {
+  canteen_id: string;
+  canteen_name: string;
+  threshold_kg: number;
+  accumulated_kg: number;
+  unrequested_count: number;
+  threshold_met: boolean;
+  progress_percent: number;
+  updated_by: string;
+  updated_at: string;
+}
+
+export interface DailyFoodWasteLogRow {
+  id: string;
+  canteen_id: string;
+  canteen_name: string;
+  staff_uid: string;
+  staff_name: string;
+  source: FoodWasteLogSource;
+  waste_type: WasteCategory;
+  weight_kg: number;
+  notes: string;
+  linked_request_id: string;
+  log_date: string;
+  created_at: string;
 }
 
 export interface WasteNotificationRow {
@@ -102,6 +166,9 @@ export interface WasteNotificationRow {
   message: string;
   is_read: number;
   email_sent: number;
+  sms_sent: number;
+  sms_target: string;
+  sms_error: string;
   created_at: string;
 }
 
@@ -120,6 +187,8 @@ export interface WasteAdminAnalytics {
     accepted: number;
     onTheWay: number;
     collected: number;
+    composting: number;
+    deliveredToGarden: number;
     completed: number;
     cancelled: number;
   };
@@ -156,6 +225,20 @@ export interface WasteAdminAnalytics {
     liters: number;
     count: number;
   }>;
+  sustainability: {
+    totalTrayReturns: number;
+    traysWithLeftovers: number;
+    totalWaterLiters: number;
+    todayWaterLiters: number;
+    totalTraysWashed: number;
+    avgWaterPerTray: number;
+    totalFoodWasteLoggedKg: number;
+    compostingCount: number;
+    gardenDeliveredCount: number;
+    compostDivertedKg: number;
+    diversionRatePercent: number;
+    canteenThresholds: CanteenThresholdSummary[];
+  };
 }
 
 const DEFAULT_CANTEENS: Array<{ id: string; name: string; location: string }> = [
@@ -211,7 +294,7 @@ function createWasteRecordsTableSql(tableName: string): string {
       collection_instructions TEXT NOT NULL DEFAULT '',
       pickup_location TEXT NOT NULL,
       staff_photo_path TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL CHECK (status IN ('available', 'accepted', 'on_the_way', 'collected', 'completed', 'cancelled')),
+      status TEXT NOT NULL CHECK (status IN ('available', 'accepted', 'on_the_way', 'collected', 'composting', 'delivered_to_garden', 'completed', 'cancelled')),
       collector_id TEXT NOT NULL DEFAULT '',
       collector_uid TEXT NOT NULL DEFAULT '',
       collector_name TEXT NOT NULL DEFAULT '',
@@ -227,6 +310,9 @@ function createWasteRecordsTableSql(tableName: string): string {
       assigned_at TEXT NOT NULL DEFAULT '',
       accepted_at TEXT NOT NULL DEFAULT '',
       collected_at TEXT NOT NULL DEFAULT '',
+      composted_at TEXT NOT NULL DEFAULT '',
+      garden_delivered_at TEXT NOT NULL DEFAULT '',
+      garden_location TEXT NOT NULL DEFAULT '',
       verified_at TEXT NOT NULL DEFAULT '',
       verified_by TEXT NOT NULL DEFAULT '',
       cancelled_at TEXT NOT NULL DEFAULT '',
@@ -245,11 +331,14 @@ function createWasteNotificationsTableSql(tableName: string): string {
       recipient_uid TEXT NOT NULL DEFAULT '',
       recipient_email TEXT NOT NULL DEFAULT '',
       waste_record_id TEXT NOT NULL DEFAULT '',
-      event_type TEXT NOT NULL CHECK (event_type IN ('request_published', 'request_submitted', 'request_accepted', 'request_collected', 'request_completed', 'request_cancelled')),
+      event_type TEXT NOT NULL CHECK (event_type IN ('request_published', 'request_submitted', 'request_accepted', 'request_collected', 'request_composting', 'request_garden_delivered', 'request_completed', 'request_cancelled', 'threshold_met')),
       title TEXT NOT NULL,
       message TEXT NOT NULL,
       is_read INTEGER NOT NULL DEFAULT 0,
       email_sent INTEGER NOT NULL DEFAULT 0,
+      sms_sent INTEGER NOT NULL DEFAULT 0,
+      sms_target TEXT NOT NULL DEFAULT '',
+      sms_error TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL
     );
   `;
@@ -261,7 +350,9 @@ function migrateWasteTablesIfNeeded(): void {
     recordsSql &&
     (!recordsSql.includes("'available'") ||
       !recordsSql.includes('collection_instructions') ||
-      !recordsSql.includes('collector_phone'))
+      !recordsSql.includes('collector_phone') ||
+      !recordsSql.includes("'composting'") ||
+      !recordsSql.includes('garden_delivered_at'))
   ) {
     const columns = db
       .prepare(`PRAGMA table_info(waste_collection_records)`)
@@ -276,6 +367,9 @@ function migrateWasteTablesIfNeeded(): void {
       : `''`;
     const selectCollectorPhone = colSet.has('collector_phone') ? `collector_phone` : `''`;
     const selectCollectorZone = colSet.has('collector_zone') ? `collector_zone` : `''`;
+    const selectCompostedAt = colSet.has('composted_at') ? `composted_at` : `''`;
+    const selectGardenDeliveredAt = colSet.has('garden_delivered_at') ? `garden_delivered_at` : `''`;
+    const selectGardenLocation = colSet.has('garden_location') ? `garden_location` : `''`;
     const selectCancelledAt = colSet.has('cancelled_at') ? `cancelled_at` : `''`;
     const selectCancelledBy = colSet.has('cancelled_by') ? `cancelled_by` : `''`;
 
@@ -291,8 +385,8 @@ function migrateWasteTablesIfNeeded(): void {
             pickup_location, staff_photo_path, status, collector_id, collector_uid, collector_name,
             collector_email, collector_phone, collector_zone, pickup_date, scheduled_time,
             collected_quantity, collector_remarks, completion_photo_path, record_date,
-            assigned_at, accepted_at, collected_at, verified_at, verified_by,
-            cancelled_at, cancelled_by, created_at, updated_at
+            assigned_at, accepted_at, collected_at, composted_at, garden_delivered_at, garden_location,
+            verified_at, verified_by, cancelled_at, cancelled_by, created_at, updated_at
           )
           SELECT
             r.id, r.request_code, r.canteen_id, r.canteen_name, r.staff_uid, r.staff_name, r.staff_email,
@@ -311,7 +405,8 @@ function migrateWasteTablesIfNeeded(): void {
             r.pickup_date, r.scheduled_time, r.collected_quantity, r.collector_remarks,
             r.completion_photo_path, r.record_date, r.assigned_at,
             CASE WHEN r.accepted_at != '' THEN r.accepted_at ELSE r.assigned_at END,
-            r.collected_at, r.verified_at, r.verified_by,
+            r.collected_at, ${selectCompostedAt}, ${selectGardenDeliveredAt}, ${selectGardenLocation},
+            r.verified_at, r.verified_by,
             ${selectCancelledAt}, ${selectCancelledBy},
             r.created_at, r.updated_at
           FROM waste_collection_records r
@@ -327,14 +422,22 @@ function migrateWasteTablesIfNeeded(): void {
   }
 
   const notifSql = getTableCreateSql('waste_notifications');
-  if (notifSql && !notifSql.includes("'request_published'")) {
+  if (
+    notifSql &&
+    (!notifSql.includes("'request_published'") || !notifSql.includes("'request_composting'"))
+  ) {
+    const notifCols = (
+      db.prepare(`PRAGMA table_info(waste_notifications)`).all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    const hasSms = notifCols.includes('sms_sent');
     const migrateNotifTx = db.transaction(() => {
       db.exec(`DROP TABLE IF EXISTS waste_notifications_v2;`);
       db.exec(createWasteNotificationsTableSql('waste_notifications_v2'));
       db.exec(`
         INSERT INTO waste_notifications_v2 (
           id, recipient_role, recipient_uid, recipient_email, waste_record_id,
-          event_type, title, message, is_read, email_sent, created_at
+          event_type, title, message, is_read, email_sent,
+          sms_sent, sms_target, sms_error, created_at
         )
         SELECT
           id, recipient_role, recipient_uid, recipient_email, waste_record_id,
@@ -344,7 +447,11 @@ function migrateWasteTablesIfNeeded(): void {
             WHEN 'pickup_verified' THEN 'request_completed'
             ELSE event_type
           END,
-          title, message, is_read, email_sent, created_at
+          title, message, is_read, email_sent,
+          ${hasSms ? 'sms_sent' : '0'},
+          ${hasSms ? 'sms_target' : "''"},
+          ${hasSms ? 'sms_error' : "''"},
+          created_at
         FROM waste_notifications;
       `);
       db.exec(`DROP TABLE waste_notifications;`);
@@ -401,6 +508,56 @@ export function ensureWasteAndEmailTables(): void {
     CREATE INDEX IF NOT EXISTS idx_waste_collection_records_type_date ON waste_collection_records (waste_type, record_date DESC);
     CREATE INDEX IF NOT EXISTS idx_waste_notif_recipient ON waste_notifications (recipient_role, recipient_uid, is_read, created_at DESC);
 
+    CREATE TABLE IF NOT EXISTS tray_returns (
+      order_id TEXT PRIMARY KEY,
+      order_number TEXT NOT NULL,
+      student_uid TEXT NOT NULL,
+      student_name TEXT NOT NULL DEFAULT '',
+      canteen_id TEXT NOT NULL DEFAULT 'canteen_main',
+      leftover_level TEXT NOT NULL CHECK (leftover_level IN ('none', 'light', 'moderate', 'heavy')),
+      notes TEXT NOT NULL DEFAULT '',
+      returned_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_tray_returns_student ON tray_returns (student_uid, returned_at DESC);
+
+    CREATE TABLE IF NOT EXISTS dishwashing_water_logs (
+      id TEXT PRIMARY KEY,
+      canteen_id TEXT NOT NULL REFERENCES canteens(id),
+      canteen_name TEXT NOT NULL,
+      staff_uid TEXT NOT NULL,
+      staff_name TEXT NOT NULL,
+      trays_washed INTEGER NOT NULL DEFAULT 0,
+      water_liters REAL NOT NULL,
+      wash_method TEXT NOT NULL CHECK (wash_method IN ('eco_rinse', 'standard_wash', 'recycled_greywater')),
+      notes TEXT NOT NULL DEFAULT '',
+      log_date TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_water_logs_canteen_date ON dishwashing_water_logs (canteen_id, log_date DESC, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS canteen_waste_thresholds (
+      canteen_id TEXT PRIMARY KEY REFERENCES canteens(id),
+      threshold_kg REAL NOT NULL DEFAULT 15,
+      updated_by TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS daily_food_waste_logs (
+      id TEXT PRIMARY KEY,
+      canteen_id TEXT NOT NULL REFERENCES canteens(id),
+      canteen_name TEXT NOT NULL,
+      staff_uid TEXT NOT NULL,
+      staff_name TEXT NOT NULL,
+      source TEXT NOT NULL CHECK (source IN ('returned_trays', 'kitchen_prep', 'unsold_food')),
+      waste_type TEXT NOT NULL CHECK (waste_type IN ('solid', 'liquid', 'compostable', 'recyclable')),
+      weight_kg REAL NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      linked_request_id TEXT NOT NULL DEFAULT '',
+      log_date TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_daily_food_waste_canteen ON daily_food_waste_logs (canteen_id, linked_request_id, created_at DESC);
+
     CREATE TABLE IF NOT EXISTS order_email_dispatches (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       order_number TEXT NOT NULL,
@@ -430,6 +587,19 @@ export function ensureWasteAndEmailTables(): void {
   ).map((c) => c.name);
   if (!emailCols.includes('channel')) {
     db.exec(`ALTER TABLE order_email_dispatches ADD COLUMN channel TEXT NOT NULL DEFAULT 'smtp'`);
+  }
+
+  const wasteNotifCols = (
+    db.prepare(`PRAGMA table_info(waste_notifications)`).all() as Array<{ name: string }>
+  ).map((c) => c.name);
+  if (!wasteNotifCols.includes('sms_sent')) {
+    db.exec(`ALTER TABLE waste_notifications ADD COLUMN sms_sent INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!wasteNotifCols.includes('sms_target')) {
+    db.exec(`ALTER TABLE waste_notifications ADD COLUMN sms_target TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!wasteNotifCols.includes('sms_error')) {
+    db.exec(`ALTER TABLE waste_notifications ADD COLUMN sms_error TEXT NOT NULL DEFAULT ''`);
   }
 
   const existingWorkspace = db
@@ -560,6 +730,7 @@ export function saveWorkspaceSettings(updates: {
   spreadsheetUrl?: string;
   sheetsAutoSync?: boolean;
   gmailAutoOrderEmail?: boolean;
+  gmailAutoEnabledAt?: string;
   lastSheetsSyncAt?: string;
 }): WorkspaceSettingsRecord {
   const current = getWorkspaceSettings();
@@ -579,10 +750,10 @@ export function saveWorkspaceSettings(updates: {
       : current.gmailAutoOrderEmail;
   const nextGmailEnabledAt =
     updates.gmailAutoOrderEmail === true && !current.gmailAutoOrderEmail
-      ? nowIso
+      ? updates.gmailAutoEnabledAt || nowIso
       : updates.gmailAutoOrderEmail === false
         ? ''
-        : current.gmailAutoEnabledAt;
+        : current.gmailAutoEnabledAt || updates.gmailAutoEnabledAt || '';
   const nextLastSyncAt =
     updates.lastSheetsSyncAt !== undefined ? updates.lastSheetsSyncAt : current.lastSheetsSyncAt;
 
@@ -850,6 +1021,9 @@ export function createWasteCollectionRequest(params: {
     assigned_at: '',
     accepted_at: '',
     collected_at: '',
+    composted_at: '',
+    garden_delivered_at: '',
+    garden_location: '',
     verified_at: '',
     verified_by: '',
     cancelled_at: '',
@@ -865,16 +1039,16 @@ export function createWasteCollectionRequest(params: {
       pickup_location, staff_photo_path, status, collector_id, collector_uid, collector_name,
       collector_email, collector_phone, collector_zone, pickup_date, scheduled_time,
       collected_quantity, collector_remarks, completion_photo_path, record_date,
-      assigned_at, accepted_at, collected_at, verified_at, verified_by,
-      cancelled_at, cancelled_by, created_at, updated_at
+      assigned_at, accepted_at, collected_at, composted_at, garden_delivered_at, garden_location,
+      verified_at, verified_by, cancelled_at, cancelled_by, created_at, updated_at
     ) VALUES (
       @id, @request_code, @canteen_id, @canteen_name, @staff_uid, @staff_name, @staff_email,
       @published_by_role, @waste_type, @quantity, @unit, @description, @collection_instructions,
       @pickup_location, @staff_photo_path, @status, @collector_id, @collector_uid, @collector_name,
       @collector_email, @collector_phone, @collector_zone, @pickup_date, @scheduled_time,
       @collected_quantity, @collector_remarks, @completion_photo_path, @record_date,
-      @assigned_at, @accepted_at, @collected_at, @verified_at, @verified_by,
-      @cancelled_at, @cancelled_by, @created_at, @updated_at
+      @assigned_at, @accepted_at, @collected_at, @composted_at, @garden_delivered_at, @garden_location,
+      @verified_at, @verified_by, @cancelled_at, @cancelled_by, @created_at, @updated_at
     )`
   );
 
@@ -1086,13 +1260,14 @@ export function listCollectorAcceptedRequests(collectorUid: string, limitCount =
   return db
     .prepare(
       `SELECT * FROM waste_collection_records
-       WHERE collector_uid = ? AND status IN ('accepted', 'on_the_way', 'collected')
+       WHERE collector_uid = ? AND status IN ('accepted', 'on_the_way', 'collected', 'composting')
        ORDER BY
          CASE status
            WHEN 'accepted' THEN 1
            WHEN 'on_the_way' THEN 2
            WHEN 'collected' THEN 3
-           ELSE 4
+           WHEN 'composting' THEN 4
+           ELSE 5
          END ASC,
          pickup_date ASC,
          created_at DESC
@@ -1105,8 +1280,8 @@ export function listCollectorCompletedRequests(collectorUid: string, limitCount 
   return db
     .prepare(
       `SELECT * FROM waste_collection_records
-       WHERE collector_uid = ? AND status = 'completed'
-       ORDER BY verified_at DESC, collected_at DESC, created_at DESC
+       WHERE collector_uid = ? AND status IN ('delivered_to_garden', 'completed')
+       ORDER BY verified_at DESC, garden_delivered_at DESC, collected_at DESC, created_at DESC
        LIMIT ?`
     )
     .all(collectorUid, limitCount) as WasteRecordRow[];
@@ -1175,10 +1350,11 @@ export function queryAdminWasteRecords(filters: WasteFilterParams, limitCount = 
 export function updateCollectorTaskStatus(params: {
   recordId: string;
   collectorUid: string;
-  status: 'accepted' | 'on_the_way' | 'collected';
+  status: 'accepted' | 'on_the_way' | 'collected' | 'composting' | 'delivered_to_garden';
   collectedQuantity?: number | null;
   remarks?: string;
   completionPhotoPath?: string;
+  gardenLocation?: string;
 }): WasteRecordRow | undefined {
   const existing = getWasteRecordById(params.recordId);
   if (!existing || existing.collector_uid !== params.collectorUid) return undefined;
@@ -1188,7 +1364,24 @@ export function updateCollectorTaskStatus(params: {
 
   const nowIso = new Date().toISOString();
   const nextAccepted = existing.accepted_at || nowIso;
-  const nextCollectedAt = params.status === 'collected' ? nowIso : existing.collected_at;
+  const nextCollectedAt =
+    params.status === 'collected' ||
+    params.status === 'composting' ||
+    params.status === 'delivered_to_garden'
+      ? existing.collected_at || nowIso
+      : existing.collected_at;
+  const nextCompostedAt =
+    params.status === 'composting' || params.status === 'delivered_to_garden'
+      ? existing.composted_at || nowIso
+      : existing.composted_at;
+  const nextGardenDeliveredAt =
+    params.status === 'delivered_to_garden'
+      ? existing.garden_delivered_at || nowIso
+      : existing.garden_delivered_at;
+  const nextGardenLocation =
+    params.status === 'delivered_to_garden'
+      ? (params.gardenLocation || existing.garden_location || 'Campus Organic Garden').trim().slice(0, 140)
+      : existing.garden_location;
   const nextCollectedQty =
     params.collectedQuantity !== undefined && params.collectedQuantity !== null
       ? round2(params.collectedQuantity)
@@ -1205,18 +1398,24 @@ export function updateCollectorTaskStatus(params: {
        SET status = ?,
            accepted_at = ?,
            collected_at = ?,
+           composted_at = ?,
+           garden_delivered_at = ?,
+           garden_location = ?,
            collected_quantity = ?,
            collector_remarks = ?,
            completion_photo_path = ?,
            updated_at = ?
        WHERE id = ?
          AND collector_uid = ?
-         AND status IN ('accepted', 'on_the_way', 'collected')`
+         AND status IN ('accepted', 'on_the_way', 'collected', 'composting', 'delivered_to_garden')`
     )
     .run(
       params.status,
       nextAccepted,
       nextCollectedAt,
+      nextCompostedAt,
+      nextGardenDeliveredAt,
+      nextGardenLocation,
       nextCollectedQty,
       nextRemarks,
       nextPhoto,
@@ -1241,12 +1440,340 @@ export function completeCollectedWasteRecord(
            verified_at = ?,
            verified_by = ?,
            updated_at = ?
-       WHERE id = ? AND status = 'collected'`
+       WHERE id = ? AND status IN ('collected', 'composting', 'delivered_to_garden')`
     )
     .run(nowIso, verifiedBy, nowIso, recordId);
 
   if (res.changes !== 1) return undefined;
   return getWasteRecordById(recordId);
+}
+
+export function recordWasteCollectionEntry(params: {
+  recordId: string;
+  collectedQuantity: number;
+  remarks: string;
+  completionPhotoPath?: string;
+  markCompleted: boolean;
+  verifiedBy: string;
+}): { ok: true; record: WasteRecordRow } | { ok: false; reason: 'not_found' | 'cancelled' } {
+  const existing = getWasteRecordById(params.recordId);
+  if (!existing) {
+    return { ok: false, reason: 'not_found' };
+  }
+  if (existing.status === 'cancelled') {
+    return { ok: false, reason: 'cancelled' };
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextCollectedAt = existing.collected_at || nowIso;
+  const nextStatus: WasteRequestStatus = params.markCompleted
+    ? 'completed'
+    : existing.status === 'completed'
+      ? 'completed'
+      : 'collected';
+  const nextVerifiedAt =
+    nextStatus === 'completed' ? existing.verified_at || nowIso : existing.verified_at;
+  const nextVerifiedBy =
+    nextStatus === 'completed' ? params.verifiedBy || existing.verified_by : existing.verified_by;
+  const nextPhoto =
+    params.completionPhotoPath !== undefined && params.completionPhotoPath.length > 0
+      ? params.completionPhotoPath
+      : existing.completion_photo_path;
+
+  const res = db
+    .prepare(
+      `UPDATE waste_collection_records
+       SET status = ?,
+           collected_quantity = ?,
+           collector_remarks = ?,
+           completion_photo_path = ?,
+           collected_at = ?,
+           verified_at = ?,
+           verified_by = ?,
+           updated_at = ?
+       WHERE id = ? AND status != 'cancelled'`
+    )
+    .run(
+      nextStatus,
+      round2(params.collectedQuantity),
+      params.remarks,
+      nextPhoto,
+      nextCollectedAt,
+      nextVerifiedAt,
+      nextVerifiedBy,
+      nowIso,
+      params.recordId
+    );
+
+  if (res.changes !== 1) {
+    return { ok: false, reason: 'cancelled' };
+  }
+  return { ok: true, record: getWasteRecordById(params.recordId)! };
+}
+
+// --- Step 4: Student Tray & Leftovers Return ---
+
+export function recordStudentTrayReturn(params: {
+  orderId: string;
+  orderNumber: string;
+  studentUid: string;
+  studentName: string;
+  canteenId?: string;
+  leftoverLevel: TrayLeftoverLevel;
+  notes?: string;
+}): TrayReturnRow {
+  const nowIso = new Date().toISOString();
+  const canteenId = params.canteenId && params.canteenId.trim() ? params.canteenId.trim() : 'canteen_main';
+  const notes = (params.notes || '').trim().slice(0, 300);
+
+  db.prepare(
+    `INSERT INTO tray_returns (
+      order_id, order_number, student_uid, student_name, canteen_id, leftover_level, notes, returned_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(order_id) DO UPDATE SET
+      leftover_level = excluded.leftover_level,
+      notes = excluded.notes,
+      returned_at = excluded.returned_at`
+  ).run(
+    params.orderId,
+    params.orderNumber,
+    params.studentUid,
+    params.studentName,
+    canteenId,
+    params.leftoverLevel,
+    notes,
+    nowIso
+  );
+
+  return db
+    .prepare(`SELECT * FROM tray_returns WHERE order_id = ?`)
+    .get(params.orderId) as TrayReturnRow;
+}
+
+export function listStudentTrayReturns(studentUid: string, limitCount = 100): TrayReturnRow[] {
+  return db
+    .prepare(
+      `SELECT * FROM tray_returns
+       WHERE student_uid = ?
+       ORDER BY returned_at DESC
+       LIMIT ?`
+    )
+    .all(studentUid, limitCount) as TrayReturnRow[];
+}
+
+export function listRecentTrayReturns(canteenId?: string, limitCount = 50): TrayReturnRow[] {
+  if (canteenId) {
+    return db
+      .prepare(
+        `SELECT * FROM tray_returns
+         WHERE canteen_id = ?
+         ORDER BY returned_at DESC
+         LIMIT ?`
+      )
+      .all(canteenId, limitCount) as TrayReturnRow[];
+  }
+  return db
+    .prepare(`SELECT * FROM tray_returns ORDER BY returned_at DESC LIMIT ?`)
+    .all(limitCount) as TrayReturnRow[];
+}
+
+// --- Step 5: Dishwashing Water Usage Logs ---
+
+export function logDishwashingWater(params: {
+  canteen: CanteenRow;
+  staffUid: string;
+  staffName: string;
+  traysWashed: number;
+  waterLiters: number;
+  washMethod: WaterWashMethod;
+  notes?: string;
+  logDate?: string;
+}): DishwashingWaterLogRow {
+  const id = `dw_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const nowIso = new Date().toISOString();
+  const logDate = params.logDate || getTodayIsoDate();
+
+  const row: DishwashingWaterLogRow = {
+    id,
+    canteen_id: params.canteen.id,
+    canteen_name: params.canteen.name,
+    staff_uid: params.staffUid,
+    staff_name: params.staffName,
+    trays_washed: Math.max(0, Math.round(params.traysWashed)),
+    water_liters: round2(params.waterLiters),
+    wash_method: params.washMethod,
+    notes: (params.notes || '').trim().slice(0, 300),
+    log_date: logDate,
+    created_at: nowIso,
+  };
+
+  db.prepare(
+    `INSERT INTO dishwashing_water_logs (
+      id, canteen_id, canteen_name, staff_uid, staff_name,
+      trays_washed, water_liters, wash_method, notes, log_date, created_at
+    ) VALUES (
+      @id, @canteen_id, @canteen_name, @staff_uid, @staff_name,
+      @trays_washed, @water_liters, @wash_method, @notes, @log_date, @created_at
+    )`
+  ).run(row);
+
+  return row;
+}
+
+export function listDishwashingWaterLogs(canteenId?: string, limitCount = 80): DishwashingWaterLogRow[] {
+  if (canteenId) {
+    return db
+      .prepare(
+        `SELECT * FROM dishwashing_water_logs
+         WHERE canteen_id = ?
+         ORDER BY created_at DESC
+         LIMIT ?`
+      )
+      .all(canteenId, limitCount) as DishwashingWaterLogRow[];
+  }
+  return db
+    .prepare(`SELECT * FROM dishwashing_water_logs ORDER BY created_at DESC LIMIT ?`)
+    .all(limitCount) as DishwashingWaterLogRow[];
+}
+
+// --- Step 5 & 6: Daily Food Waste Log & Threshold Check ---
+
+export const DEFAULT_WASTE_THRESHOLD_KG = 15;
+
+export function getCanteenThresholdSummary(canteen: CanteenRow): CanteenThresholdSummary {
+  const thresholdRow = db
+    .prepare(`SELECT * FROM canteen_waste_thresholds WHERE canteen_id = ?`)
+    .get(canteen.id) as
+    | { canteen_id: string; threshold_kg: number; updated_by: string; updated_at: string }
+    | undefined;
+
+  const thresholdKg =
+    thresholdRow && Number.isFinite(thresholdRow.threshold_kg) && thresholdRow.threshold_kg > 0
+      ? round2(thresholdRow.threshold_kg)
+      : DEFAULT_WASTE_THRESHOLD_KG;
+
+  const aggRow = db
+    .prepare(
+      `SELECT COALESCE(SUM(weight_kg), 0) AS total_kg, COUNT(*) AS cnt
+       FROM daily_food_waste_logs
+       WHERE canteen_id = ? AND linked_request_id = ''`
+    )
+    .get(canteen.id) as { total_kg: number; cnt: number };
+
+  const accumulatedKg = round2(Number(aggRow?.total_kg || 0));
+  const unrequestedCount = Number(aggRow?.cnt || 0);
+  const progressPercent = thresholdKg > 0 ? Math.min(100, Math.round((accumulatedKg / thresholdKg) * 100)) : 0;
+
+  return {
+    canteen_id: canteen.id,
+    canteen_name: canteen.name,
+    threshold_kg: thresholdKg,
+    accumulated_kg: accumulatedKg,
+    unrequested_count: unrequestedCount,
+    threshold_met: accumulatedKg >= thresholdKg,
+    progress_percent: progressPercent,
+    updated_by: thresholdRow?.updated_by || 'System Default',
+    updated_at: thresholdRow?.updated_at || '',
+  };
+}
+
+export function listAllCanteenThresholds(): CanteenThresholdSummary[] {
+  const canteens = listCanteens(false);
+  return canteens.map((c) => getCanteenThresholdSummary(c));
+}
+
+export function updateCanteenThresholdKg(
+  canteen: CanteenRow,
+  thresholdKg: number,
+  updatedBy: string
+): CanteenThresholdSummary {
+  const nowIso = new Date().toISOString();
+  const cleanThreshold = round2(Math.max(1, Math.min(1000, thresholdKg)));
+  db.prepare(
+    `INSERT INTO canteen_waste_thresholds (canteen_id, threshold_kg, updated_by, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(canteen_id) DO UPDATE SET
+       threshold_kg = excluded.threshold_kg,
+       updated_by = excluded.updated_by,
+       updated_at = excluded.updated_at`
+  ).run(canteen.id, cleanThreshold, updatedBy.slice(0, 80), nowIso);
+
+  return getCanteenThresholdSummary(canteen);
+}
+
+export function logDailyFoodWaste(params: {
+  canteen: CanteenRow;
+  staffUid: string;
+  staffName: string;
+  source: FoodWasteLogSource;
+  wasteType: WasteCategory;
+  weightKg: number;
+  notes?: string;
+  logDate?: string;
+}): { log: DailyFoodWasteLogRow; threshold: CanteenThresholdSummary; newlyMet: boolean } {
+  const before = getCanteenThresholdSummary(params.canteen);
+  const id = `fw_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const nowIso = new Date().toISOString();
+  const logDate = params.logDate || getTodayIsoDate();
+
+  const row: DailyFoodWasteLogRow = {
+    id,
+    canteen_id: params.canteen.id,
+    canteen_name: params.canteen.name,
+    staff_uid: params.staffUid,
+    staff_name: params.staffName,
+    source: params.source,
+    waste_type: params.wasteType,
+    weight_kg: round2(params.weightKg),
+    notes: (params.notes || '').trim().slice(0, 300),
+    linked_request_id: '',
+    log_date: logDate,
+    created_at: nowIso,
+  };
+
+  db.prepare(
+    `INSERT INTO daily_food_waste_logs (
+      id, canteen_id, canteen_name, staff_uid, staff_name,
+      source, waste_type, weight_kg, notes, linked_request_id, log_date, created_at
+    ) VALUES (
+      @id, @canteen_id, @canteen_name, @staff_uid, @staff_name,
+      @source, @waste_type, @weight_kg, @notes, @linked_request_id, @log_date, @created_at
+    )`
+  ).run(row);
+
+  const after = getCanteenThresholdSummary(params.canteen);
+  return {
+    log: row,
+    threshold: after,
+    newlyMet: !before.threshold_met && after.threshold_met,
+  };
+}
+
+export function listDailyFoodWasteLogs(canteenId?: string, limitCount = 80): DailyFoodWasteLogRow[] {
+  if (canteenId) {
+    return db
+      .prepare(
+        `SELECT * FROM daily_food_waste_logs
+         WHERE canteen_id = ?
+         ORDER BY created_at DESC
+         LIMIT ?`
+      )
+      .all(canteenId, limitCount) as DailyFoodWasteLogRow[];
+  }
+  return db
+    .prepare(`SELECT * FROM daily_food_waste_logs ORDER BY created_at DESC LIMIT ?`)
+    .all(limitCount) as DailyFoodWasteLogRow[];
+}
+
+export function linkUnrequestedFoodWasteLogsToRequest(canteenId: string, requestId: string): number {
+  const res = db
+    .prepare(
+      `UPDATE daily_food_waste_logs
+       SET linked_request_id = ?
+       WHERE canteen_id = ? AND linked_request_id = ''`
+    )
+    .run(requestId, canteenId);
+  return res.changes;
 }
 
 // --- Analytics & Admin Monitoring ---
@@ -1277,6 +1804,27 @@ export function computeAdminWasteAnalytics(): WasteAdminAnalytics {
     .prepare(`SELECT COUNT(*) AS cnt FROM waste_collectors WHERE is_active = 1`)
     .get() as { cnt: number };
 
+  const trayAgg = db
+    .prepare(
+      `SELECT COUNT(*) AS total_cnt,
+              SUM(CASE WHEN leftover_level != 'none' THEN 1 ELSE 0 END) AS leftover_cnt
+       FROM tray_returns`
+    )
+    .get() as { total_cnt: number; leftover_cnt: number | null };
+
+  const waterAgg = db
+    .prepare(
+      `SELECT COALESCE(SUM(water_liters), 0) AS total_liters,
+              COALESCE(SUM(trays_washed), 0) AS total_trays,
+              COALESCE(SUM(CASE WHEN log_date = ? THEN water_liters ELSE 0 END), 0) AS today_liters
+       FROM dishwashing_water_logs`
+    )
+    .get(today) as { total_liters: number; total_trays: number; today_liters: number };
+
+  const foodWasteAgg = db
+    .prepare(`SELECT COALESCE(SUM(weight_kg), 0) AS total_kg FROM daily_food_waste_logs`)
+    .get() as { total_kg: number };
+
   const statusCounts = {
     total: allRecords.length,
     available: 0,
@@ -1284,6 +1832,8 @@ export function computeAdminWasteAnalytics(): WasteAdminAnalytics {
     accepted: 0,
     onTheWay: 0,
     collected: 0,
+    composting: 0,
+    deliveredToGarden: 0,
     completed: 0,
     cancelled: 0,
   };
@@ -1339,6 +1889,9 @@ export function computeAdminWasteAnalytics(): WasteAdminAnalytics {
     monthlyMap.set(key, { month: key, kg: 0, liters: 0, count: 0 });
   }
 
+  let compostDivertedKg = 0;
+  let totalKgRequests = 0;
+
   for (const rec of allRecords) {
     if (rec.status === 'available') {
       statusCounts.available += 1;
@@ -1351,6 +1904,10 @@ export function computeAdminWasteAnalytics(): WasteAdminAnalytics {
       statusCounts.onTheWay += 1;
     } else if (rec.status === 'collected') {
       statusCounts.collected += 1;
+    } else if (rec.status === 'composting') {
+      statusCounts.composting += 1;
+    } else if (rec.status === 'delivered_to_garden') {
+      statusCounts.deliveredToGarden += 1;
     } else if (rec.status === 'completed') {
       statusCounts.completed += 1;
     } else if (rec.status === 'cancelled') {
@@ -1363,6 +1920,17 @@ export function computeAdminWasteAnalytics(): WasteAdminAnalytics {
       rec.collected_quantity !== null && Number.isFinite(rec.collected_quantity)
         ? Number(rec.collected_quantity)
         : qty;
+
+    if (rec.unit === 'kg') {
+      totalKgRequests = round2(totalKgRequests + effectiveCollectedQty);
+      if (
+        rec.status === 'composting' ||
+        rec.status === 'delivered_to_garden' ||
+        (rec.status === 'completed' && (rec.waste_type === 'compostable' || Boolean(rec.garden_delivered_at)))
+      ) {
+        compostDivertedKg = round2(compostDivertedKg + effectiveCollectedQty);
+      }
+    }
 
     if (rec.waste_type in byType) {
       addToTotals(byType[rec.waste_type], qty, rec.unit);
@@ -1382,7 +1950,12 @@ export function computeAdminWasteAnalytics(): WasteAdminAnalytics {
     if (rec.status === 'available' || rec.status === 'accepted' || rec.status === 'on_the_way') {
       addToTotals(pendingCollection, qty, rec.unit);
     }
-    if (rec.status === 'collected' || rec.status === 'completed') {
+    if (
+      rec.status === 'collected' ||
+      rec.status === 'composting' ||
+      rec.status === 'delivered_to_garden' ||
+      rec.status === 'completed'
+    ) {
       addToTotals(collectedTotal, effectiveCollectedQty, rec.unit);
     }
 
@@ -1414,6 +1987,12 @@ export function computeAdminWasteAnalytics(): WasteAdminAnalytics {
     }
   }
 
+  const totalWaterLiters = round2(Number(waterAgg?.total_liters || 0));
+  const totalTraysWashed = Number(waterAgg?.total_trays || 0);
+  const avgWaterPerTray = totalTraysWashed > 0 ? round2(totalWaterLiters / totalTraysWashed) : 0;
+  const diversionRatePercent =
+    totalKgRequests > 0 ? Math.min(100, Math.round((compostDivertedKg / totalKgRequests) * 100)) : 0;
+
   return {
     todayDate: today,
     statusCounts,
@@ -1436,6 +2015,20 @@ export function computeAdminWasteAnalytics(): WasteAdminAnalytics {
     byType,
     dailyTrend: Array.from(dailyMap.values()),
     monthlyTrend: Array.from(monthlyMap.values()),
+    sustainability: {
+      totalTrayReturns: Number(trayAgg?.total_cnt || 0),
+      traysWithLeftovers: Number(trayAgg?.leftover_cnt || 0),
+      totalWaterLiters,
+      todayWaterLiters: round2(Number(waterAgg?.today_liters || 0)),
+      totalTraysWashed,
+      avgWaterPerTray,
+      totalFoodWasteLoggedKg: round2(Number(foodWasteAgg?.total_kg || 0)),
+      compostingCount: statusCounts.composting,
+      gardenDeliveredCount: statusCounts.deliveredToGarden,
+      compostDivertedKg,
+      diversionRatePercent,
+      canteenThresholds: listAllCanteenThresholds(),
+    },
   };
 }
 
@@ -1450,6 +2043,9 @@ export function createWasteNotification(params: {
   title: string;
   message: string;
   emailSent: boolean;
+  smsSent?: boolean;
+  smsTarget?: string;
+  smsError?: string;
 }): WasteNotificationRow {
   const id = `wn_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const nowIso = new Date().toISOString();
@@ -1464,16 +2060,19 @@ export function createWasteNotification(params: {
     message: params.message,
     is_read: 0,
     email_sent: params.emailSent ? 1 : 0,
+    sms_sent: params.smsSent ? 1 : 0,
+    sms_target: params.smsTarget || '',
+    sms_error: params.smsError || '',
     created_at: nowIso,
   };
 
   db.prepare(
     `INSERT INTO waste_notifications (
       id, recipient_role, recipient_uid, recipient_email, waste_record_id,
-      event_type, title, message, is_read, email_sent, created_at
+      event_type, title, message, is_read, email_sent, sms_sent, sms_target, sms_error, created_at
     ) VALUES (
       @id, @recipient_role, @recipient_uid, @recipient_email, @waste_record_id,
-      @event_type, @title, @message, @is_read, @email_sent, @created_at
+      @event_type, @title, @message, @is_read, @email_sent, @sms_sent, @sms_target, @sms_error, @created_at
     )`
   ).run(row);
 
@@ -1581,6 +2180,9 @@ export function buildWasteRecordsCsv(records: WasteRecordRow[]): string {
     'Collector Remarks',
     'Accepted At',
     'Collected At',
+    'Composted At',
+    'Garden Delivered At',
+    'Garden Location',
     'Completed By',
     'Completed At',
     'Cancelled At',
@@ -1608,6 +2210,9 @@ export function buildWasteRecordsCsv(records: WasteRecordRow[]): string {
     r.collector_remarks,
     r.accepted_at,
     r.collected_at,
+    r.composted_at,
+    r.garden_delivered_at,
+    r.garden_location,
     r.verified_by,
     r.verified_at,
     r.cancelled_at,

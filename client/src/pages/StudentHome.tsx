@@ -7,12 +7,14 @@ import {
   IdCard,
   LifeBuoy,
   ShoppingBag,
+  Tv,
   UtensilsCrossed,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { AppShell, type NavItem } from '../components/AppShell';
 import { StudentCartTab } from '../components/StudentCartTab';
+import { StudentCounterTvTab } from '../components/StudentCounterTvTab';
 import { StudentHelpReviewsTab } from '../components/StudentHelpReviewsTab';
 import { StudentMenuTab } from '../components/StudentMenuTab';
 import { StudentOrdersTab } from '../components/StudentOrdersTab';
@@ -36,17 +38,28 @@ import {
   subscribeStudentTickets,
   triggerOrderNotification,
 } from '../lib/firestoreApi';
+import {
+  cancelAndRefundOrderOnEngine,
+  fetchQueueInsights,
+  makeIdempotencyKey,
+} from '../lib/orderEngineClient';
 import { confirmDirectUpiPayment, fetchPaymentConfig } from '../lib/paymentClient';
+import { fetchStudentTrayReturns, submitStudentTrayReturn } from '../lib/wasteClient';
 import type {
   CartLine,
   MenuItem,
   OrderNotificationDelivery,
+  OrderQueueInsight,
   OrderRecord,
+  OrderRefundRecord,
   OrderStatus,
   PaymentConfig,
+  QueueLoadSummary,
   ReviewRecord,
   SupportTicketCategory,
   SupportTicketRecord,
+  TrayLeftoverLevel,
+  TrayReturnRecord,
 } from '../lib/types';
 
 const GUIDE_DISMISSED_KEY = 'mealo_how_it_works_dismissed';
@@ -54,7 +67,7 @@ const CAMPUS_ID_RE = /^[A-Z0-9_-]{4,32}$/;
 
 interface StudentHomeProps {
   onLogout: () => void;
-  initialTab?: 'menu' | 'cart' | 'orders' | 'help';
+  initialTab?: 'menu' | 'cart' | 'orders' | 'tv' | 'help';
   trackedOrderNumber?: string | null;
   onClearTrackedOrder?: () => void;
 }
@@ -74,7 +87,7 @@ export function StudentHome({
   const { user, getIdToken, updateContactDetails } = useAuth();
   const { language, t } = useLanguage();
 
-  const [activeTab, setActiveTab] = useState<'menu' | 'cart' | 'orders' | 'help'>(
+  const [activeTab, setActiveTab] = useState<'menu' | 'cart' | 'orders' | 'tv' | 'help'>(
     () => initialTab ?? 'menu'
   );
 
@@ -128,6 +141,17 @@ export function StudentHome({
   const [tickets, setTickets] = useState<SupportTicketRecord[]>([]);
   const [isTicketsLoading, setIsTicketsLoading] = useState(true);
   const [ticketsError, setTicketsError] = useState<string | null>(null);
+  const [trayReturnsByOrderId, setTrayReturnsByOrderId] = useState<Record<string, TrayReturnRecord>>(
+    {}
+  );
+  const [returningTrayOrderId, setReturningTrayOrderId] = useState<string | null>(null);
+  const [insightsByOrderNumber, setInsightsByOrderNumber] = useState<
+    Record<string, OrderQueueInsight>
+  >({});
+  const [refundsByOrderNumber, setRefundsByOrderNumber] = useState<
+    Record<string, OrderRefundRecord>
+  >({});
+  const [queueLoad, setQueueLoad] = useState<QueueLoadSummary | null>(null);
 
   const prevStatusesRef = useRef<Map<string, OrderStatus>>(new Map());
   const hasLoadedOrdersRef = useRef(false);
@@ -293,15 +317,59 @@ export function StudentHome({
     setPendingOrders(list);
   }, [user, getIdToken]);
 
+  const loadTrayReturns = useCallback(async () => {
+    if (!user) return;
+    try {
+      const token = await getIdToken();
+      if (!token) return;
+      const { returns } = await fetchStudentTrayReturns(token);
+      const map: Record<string, TrayReturnRecord> = {};
+      for (const r of returns) {
+        map[r.order_id] = r;
+      }
+      setTrayReturnsByOrderId(map);
+    } catch {
+      // Non-blocking if tray history fetch fails
+    }
+  }, [user, getIdToken]);
+
+  const loadQueueInsights = useCallback(async () => {
+    if (!user) return;
+    const token = await getIdToken();
+    const snap = await fetchQueueInsights(token);
+    if (!snap) return;
+    const insightMap: Record<string, OrderQueueInsight> = {};
+    for (const item of snap.insights) {
+      insightMap[item.orderNumber] = item;
+    }
+    const refundMap: Record<string, OrderRefundRecord> = {};
+    for (const ref of snap.refunds) {
+      refundMap[ref.order_number] = ref;
+    }
+    setInsightsByOrderNumber(insightMap);
+    setRefundsByOrderNumber(refundMap);
+    if (snap.queueLoad) {
+      setQueueLoad(snap.queueLoad);
+    }
+  }, [user, getIdToken]);
+
   useEffect(() => {
     void loadPendingOrders();
-  }, [loadPendingOrders, ordersRefreshKey]);
+    void loadTrayReturns();
+    void loadQueueInsights();
+  }, [loadPendingOrders, loadTrayReturns, loadQueueInsights, ordersRefreshKey]);
 
   const hasUnpaidPending = useMemo(
     () =>
       pendingOrders.some((o) => o.status === 'pending_payment') ||
       activeCheckoutOrder?.status === 'pending_payment',
     [pendingOrders, activeCheckoutOrder]
+  );
+
+  const hasActiveQueueOrder = useMemo(
+    () =>
+      firestoreOrders.some((o) => o.status === 'received' || o.status === 'preparing'),
+    [firestoreOrders]
   );
 
   // Poll pending-payment status every 6s while an unpaid order is active (awaiting UPI/counter confirmation).
@@ -312,6 +380,16 @@ export function StudentHome({
     }, 6000);
     return () => window.clearInterval(timer);
   }, [user, hasUnpaidPending, loadPendingOrders]);
+
+  // Refresh live FIFO queue position, queue load & clock-anchored ETA every 10s while in cart or with active kitchen orders.
+  useEffect(() => {
+    if (!user || (!hasActiveQueueOrder && activeTab !== 'cart')) return;
+    void loadQueueInsights();
+    const timer = window.setInterval(() => {
+      void loadQueueInsights();
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [user, hasActiveQueueOrder, activeTab, loadQueueInsights]);
 
   const orders = useMemo<OrderRecord[]>(() => {
     const confirmedIds = new Set(firestoreOrders.map((o) => o.id));
@@ -477,7 +555,7 @@ export function StudentHome({
   // 1) Student scans the exact-amount UPI QR and enters their UPI UTR/Transaction ID.
   // 2) Server validates order ownership, checks UTR uniqueness, records verified UPI transaction, and sends receipt email.
   // 3) Client commits the confirmed paid order atomically to Firestore and links the Firestore ID back to SQLite.
-  async function handleConfirmUpiPayment(pendingOrder: OrderRecord, utr: string) {
+  async function handleConfirmUpiPayment(pendingOrder: OrderRecord, utr = '') {
     if (!user) return;
     setConfirmingOrderId(pendingOrder.id);
     setCartError(null);
@@ -517,6 +595,7 @@ export function StudentHome({
       setPendingOrders((prev) => prev.filter((o) => o.id !== pendingOrder.id));
       setActiveCheckoutOrder(committed.order);
       setActiveCheckoutDelivery(confirmed.delivery);
+      void loadQueueInsights();
     } catch (err) {
       const msg = mapUpiError(err);
       setCartError(msg);
@@ -592,8 +671,8 @@ export function StudentHome({
     setOrdersError(null);
     const targetOrder = orders.find((o) => o.id === orderId);
     try {
+      const idToken = await getIdToken();
       if (isPendingServerOrder(orderId)) {
-        const idToken = await getIdToken();
         if (!idToken) throw new Error('missing_token');
         await cancelPendingOrder(orderId, idToken, language);
         setPendingOrders((prev) => prev.filter((o) => o.id !== orderId));
@@ -604,23 +683,72 @@ export function StudentHome({
         return;
       }
 
+      if (targetOrder && idToken) {
+        const engineRes = await cancelAndRefundOrderOnEngine({
+          idToken,
+          order: targetOrder,
+          reason: 'Cancelled by student',
+          language,
+          idempotencyKey: makeIdempotencyKey(`scancel_${targetOrder.order_number}`),
+        });
+        if (!engineRes.ok) {
+          setOrdersError(t('errorCannotCancel'));
+          return;
+        }
+        if (engineRes.refund && engineRes.refund.refund_amount > 0) {
+          const refRecord = engineRes.refund;
+          setRefundsByOrderNumber((prev) => ({
+            ...prev,
+            [refRecord.order_number]: refRecord,
+          }));
+        }
+      }
+
       await cancelOrder(orderId);
       if (targetOrder) {
-        void getIdToken().then((idToken) =>
-          triggerOrderNotification({
-            idToken,
-            order: { ...targetOrder, status: 'cancelled' },
-            event: 'cancelled',
-            language,
-            fallbackEmail: user.email,
-            fallbackCampusId: user.campus_id,
-          })
-        );
+        void triggerOrderNotification({
+          idToken,
+          order: { ...targetOrder, status: 'cancelled' },
+          event: 'cancelled',
+          language,
+          fallbackEmail: user.email,
+          fallbackCampusId: user.campus_id,
+        });
       }
+      void loadQueueInsights();
     } catch {
       setOrdersError(t('errorCannotCancel'));
     } finally {
       setCancellingOrderId(null);
+    }
+  }
+
+  async function handleReturnTray(
+    order: OrderRecord,
+    payload: { leftoverLevel: TrayLeftoverLevel; notes: string }
+  ): Promise<boolean> {
+    if (!user) return false;
+    setReturningTrayOrderId(order.id);
+    setOrdersError(null);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error('missing_token');
+      const { trayReturn } = await submitStudentTrayReturn(token, {
+        orderId: order.id,
+        orderNumber: order.order_number,
+        leftoverLevel: payload.leftoverLevel,
+        notes: payload.notes,
+      });
+      setTrayReturnsByOrderId((prev) => ({
+        ...prev,
+        [order.id]: trayReturn,
+      }));
+      return true;
+    } catch {
+      setOrdersError(t('errorGeneric'));
+      return false;
+    } finally {
+      setReturningTrayOrderId(null);
     }
   }
 
@@ -709,6 +837,11 @@ export function StudentHome({
       icon: <ClipboardList className="w-5 h-5" aria-hidden="true" />,
     },
     {
+      id: 'tv',
+      label: t('navCounterTv'),
+      icon: <Tv className="w-5 h-5" aria-hidden="true" />,
+    },
+    {
       id: 'help',
       label: t('navHelpReviews'),
       icon: <LifeBuoy className="w-5 h-5" aria-hidden="true" />,
@@ -746,7 +879,7 @@ export function StudentHome({
         if (tab !== 'orders') {
           onClearTrackedOrder?.();
         }
-        setActiveTab(tab as 'menu' | 'cart' | 'orders' | 'help');
+        setActiveTab(tab as 'menu' | 'cart' | 'orders' | 'tv' | 'help');
       }}
       onLogout={onLogout}
       variant="mobile-first"
@@ -886,6 +1019,8 @@ export function StudentHome({
             cartLines={cartLines}
             totalAmount={totalCartAmount}
             paymentConfig={paymentConfig}
+            queueLoad={queueLoad}
+            insightsByOrderNumber={insightsByOrderNumber}
             isPlacing={isPlacingOrder}
             isConfirmingUpi={Boolean(
               activeCheckoutOrder && confirmingOrderId === activeCheckoutOrder.id
@@ -920,10 +1055,18 @@ export function StudentHome({
             cancellingId={cancellingOrderId}
             confirmingOrderId={confirmingOrderId}
             trackedOrderNumber={trackedOrderNumber}
+            trayReturnsByOrderId={trayReturnsByOrderId}
+            returningTrayOrderId={returningTrayOrderId}
+            insightsByOrderNumber={insightsByOrderNumber}
+            refundsByOrderNumber={refundsByOrderNumber}
+            queueLoad={queueLoad}
+            onReturnTray={(order, payload) => handleReturnTray(order, payload)}
             onRefresh={() => {
               setOrdersRefreshKey((k) => k + 1);
               void loadPaymentConfig();
               void loadPendingOrders();
+              void loadTrayReturns();
+              void loadQueueInsights();
             }}
             onConfirmUpiPayment={(order, utr) => void handleConfirmUpiPayment(order, utr)}
             onCancelOrder={(orderId) => void handleCancelOrder(orderId)}
@@ -931,6 +1074,13 @@ export function StudentHome({
               onClearTrackedOrder?.();
               setActiveTab('menu');
             }}
+          />
+        )}
+
+        {activeTab === 'tv' && (
+          <StudentCounterTvTab
+            getIdToken={getIdToken}
+            onGoToMenu={() => setActiveTab('menu')}
           />
         )}
 

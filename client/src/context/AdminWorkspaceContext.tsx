@@ -64,6 +64,69 @@ import { useAuth } from './AuthContext';
 import { useLanguage } from './LanguageContext';
 
 const EMAIL_BASIC_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const WORKSPACE_PREFS_STORAGE_KEY = 'mealo_admin_workspace_prefs_v1';
+
+interface PersistedWorkspacePrefs {
+  gmailAutoOrderEmail?: boolean;
+  gmailAutoEnabledAt?: string;
+  gmailAutoExplicitlyDisabled?: boolean;
+  sheetsAutoSync?: boolean;
+  sheetsExplicitlyDisabled?: boolean;
+  spreadsheetId?: string;
+  spreadsheetTitle?: string;
+  spreadsheetUrl?: string;
+  updatedAt?: string;
+}
+
+function readPersistedWorkspacePrefs(uid?: string | null): PersistedWorkspacePrefs | null {
+  if (typeof window === 'undefined') return null;
+  const keys = uid ? [`${WORKSPACE_PREFS_STORAGE_KEY}_${uid}`, WORKSPACE_PREFS_STORAGE_KEY] : [WORKSPACE_PREFS_STORAGE_KEY];
+  for (const key of keys) {
+    try {
+      const raw = window.localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as PersistedWorkspacePrefs;
+      if (parsed && typeof parsed === 'object') {
+        return parsed;
+      }
+    } catch {
+      // Ignore storage errors in restricted environments.
+    }
+  }
+  return null;
+}
+
+function writePersistedWorkspacePrefs(uid: string | null | undefined, patch: PersistedWorkspacePrefs): void {
+  if (typeof window === 'undefined') return;
+  const existing = readPersistedWorkspacePrefs(uid) ?? {};
+  const merged: PersistedWorkspacePrefs = {
+    ...existing,
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  };
+  const serialized = JSON.stringify(merged);
+  const keys = uid ? [`${WORKSPACE_PREFS_STORAGE_KEY}_${uid}`, WORKSPACE_PREFS_STORAGE_KEY] : [WORKSPACE_PREFS_STORAGE_KEY];
+  for (const key of keys) {
+    try {
+      window.localStorage.setItem(key, serialized);
+    } catch {
+      // Ignore storage write errors.
+    }
+  }
+}
+
+function prefsToWorkspaceSettings(prefs: PersistedWorkspacePrefs): WorkspaceSettings {
+  return {
+    spreadsheetId: prefs.spreadsheetId || '',
+    spreadsheetTitle: prefs.spreadsheetTitle || '',
+    spreadsheetUrl: prefs.spreadsheetUrl || '',
+    sheetsAutoSync: Boolean(prefs.sheetsAutoSync) && !prefs.sheetsExplicitlyDisabled,
+    gmailAutoOrderEmail: Boolean(prefs.gmailAutoOrderEmail) && !prefs.gmailAutoExplicitlyDisabled,
+    gmailAutoEnabledAt: prefs.gmailAutoEnabledAt || '',
+    lastSheetsSyncAt: '',
+    updatedAt: prefs.updatedAt || '',
+  };
+}
 
 export function buildMenuExportRows(menuItems: MenuItem[]): string[][] {
   const header = [
@@ -244,7 +307,11 @@ export function AdminWorkspaceProvider({
   const { language, t } = useLanguage();
 
   const [isConnectingWorkspace, setIsConnectingWorkspace] = useState(false);
-  const [workspaceSettings, setWorkspaceSettings] = useState<WorkspaceSettings | null>(null);
+  const [workspaceSettings, setWorkspaceSettings] = useState<WorkspaceSettings | null>(() => {
+    if (user?.role !== 'admin') return null;
+    const prefs = readPersistedWorkspacePrefs(user.uid);
+    return prefs ? prefsToWorkspaceSettings(prefs) : null;
+  });
   const [emailConfigured, setEmailConfigured] = useState(false);
   const [emailDispatches, setEmailDispatches] = useState<OrderEmailDispatchRecord[]>([]);
 
@@ -318,9 +385,14 @@ export function AdminWorkspaceProvider({
     [authorizeGoogleWorkspace, clearGoogleAccessToken]
   );
 
-  // Load persisted workspace settings & dispatch log from SQLite on mount
+  // Load persisted workspace settings & dispatch log from SQLite on mount, reconciling with non-secret local preferences so enabled toggles stay ON until manually disabled.
   useEffect(() => {
     if (!user || user.role !== 'admin') return;
+    const localPrefs = readPersistedWorkspacePrefs(user.uid);
+    if (localPrefs) {
+      setWorkspaceSettings((prev) => prev ?? prefsToWorkspaceSettings(localPrefs));
+    }
+
     let cancelled = false;
     void getIdToken().then(async (idToken) => {
       if (!idToken || cancelled) return;
@@ -329,9 +401,83 @@ export function AdminWorkspaceProvider({
         fetchOrderEmailStatus(idToken),
       ]);
       if (cancelled) return;
+
       if (wsRes?.settings) {
-        setWorkspaceSettings(wsRes.settings);
-        setEmailConfigured(wsRes.emailConfigured);
+        const serverSettings = wsRes.settings;
+        const latestLocal = readPersistedWorkspacePrefs(user.uid);
+        const restoreUpdates: Parameters<typeof updateWorkspaceSettings>[1] = {};
+
+        if (
+          !serverSettings.gmailAutoOrderEmail &&
+          latestLocal?.gmailAutoOrderEmail === true &&
+          latestLocal.gmailAutoExplicitlyDisabled !== true
+        ) {
+          restoreUpdates.gmailAutoOrderEmail = true;
+          restoreUpdates.gmailAutoEnabledAt =
+            latestLocal.gmailAutoEnabledAt || new Date().toISOString();
+        }
+
+        if (
+          !serverSettings.sheetsAutoSync &&
+          latestLocal?.sheetsAutoSync === true &&
+          latestLocal.sheetsExplicitlyDisabled !== true
+        ) {
+          restoreUpdates.sheetsAutoSync = true;
+        }
+
+        if (!serverSettings.spreadsheetId && latestLocal?.spreadsheetId) {
+          restoreUpdates.spreadsheetId = latestLocal.spreadsheetId;
+          if (latestLocal.spreadsheetTitle) {
+            restoreUpdates.spreadsheetTitle = latestLocal.spreadsheetTitle;
+          }
+          if (latestLocal.spreadsheetUrl) {
+            restoreUpdates.spreadsheetUrl = latestLocal.spreadsheetUrl;
+          }
+        }
+
+        if (Object.keys(restoreUpdates).length > 0) {
+          const optimisticMerged: WorkspaceSettings = {
+            ...serverSettings,
+            ...restoreUpdates,
+            gmailAutoOrderEmail:
+              restoreUpdates.gmailAutoOrderEmail ?? serverSettings.gmailAutoOrderEmail,
+            gmailAutoEnabledAt:
+              restoreUpdates.gmailAutoEnabledAt ?? serverSettings.gmailAutoEnabledAt,
+            sheetsAutoSync: restoreUpdates.sheetsAutoSync ?? serverSettings.sheetsAutoSync,
+          };
+          setWorkspaceSettings(optimisticMerged);
+          setEmailConfigured(wsRes.emailConfigured);
+
+          const restored = await updateWorkspaceSettings(idToken, restoreUpdates).catch(() => null);
+          if (!cancelled && restored?.settings) {
+            setWorkspaceSettings(restored.settings);
+            writePersistedWorkspacePrefs(user.uid, {
+              gmailAutoOrderEmail: restored.settings.gmailAutoOrderEmail,
+              gmailAutoEnabledAt: restored.settings.gmailAutoEnabledAt,
+              gmailAutoExplicitlyDisabled: !restored.settings.gmailAutoOrderEmail,
+              sheetsAutoSync: restored.settings.sheetsAutoSync,
+              sheetsExplicitlyDisabled: !restored.settings.sheetsAutoSync,
+              spreadsheetId: restored.settings.spreadsheetId,
+              spreadsheetTitle: restored.settings.spreadsheetTitle,
+              spreadsheetUrl: restored.settings.spreadsheetUrl,
+            });
+          }
+        } else {
+          setWorkspaceSettings(serverSettings);
+          setEmailConfigured(wsRes.emailConfigured);
+          writePersistedWorkspacePrefs(user.uid, {
+            gmailAutoOrderEmail: serverSettings.gmailAutoOrderEmail,
+            gmailAutoEnabledAt: serverSettings.gmailAutoEnabledAt,
+            gmailAutoExplicitlyDisabled:
+              !serverSettings.gmailAutoOrderEmail && Boolean(latestLocal?.gmailAutoExplicitlyDisabled),
+            sheetsAutoSync: serverSettings.sheetsAutoSync,
+            sheetsExplicitlyDisabled:
+              !serverSettings.sheetsAutoSync && Boolean(latestLocal?.sheetsExplicitlyDisabled),
+            spreadsheetId: serverSettings.spreadsheetId,
+            spreadsheetTitle: serverSettings.spreadsheetTitle,
+            spreadsheetUrl: serverSettings.spreadsheetUrl,
+          });
+        }
       }
       if (emailRes) {
         setEmailConfigured(emailRes.emailConfigured);
@@ -404,6 +550,11 @@ export function AdminWorkspaceProvider({
             ...prev,
           ];
         });
+        writePersistedWorkspacePrefs(user?.uid, {
+          spreadsheetId: meta.spreadsheetId,
+          spreadsheetTitle: meta.title,
+          spreadsheetUrl: meta.spreadsheetUrl,
+        });
         const idToken = await getIdToken();
         if (idToken) {
           const updated = await updateWorkspaceSettings(idToken, {
@@ -420,7 +571,7 @@ export function AdminWorkspaceProvider({
         setIsLoadingMeta(false);
       }
     },
-    [runWithGoogleToken, loadSheetTabRows, getIdToken]
+    [runWithGoogleToken, loadSheetTabRows, getIdToken, user?.uid]
   );
 
   const linkSpreadsheetByInput = useCallback(
@@ -628,6 +779,8 @@ export function AdminWorkspaceProvider({
   );
 
   const disconnectWorkspace = useCallback(async () => {
+    // Only clear the active in-memory OAuth session and transient UI lists;
+    // keep saved Auto-Email & Auto-Sync preferences intact until explicitly paused by the admin.
     clearGoogleAccessToken();
     setSpreadsheets([]);
     setSelectedMeta(null);
@@ -641,18 +794,7 @@ export function AdminWorkspaceProvider({
     setAutoSyncError(null);
     setGmailAutoError(null);
     lastTabSignaturesRef.current = {};
-
-    const idToken = await getIdToken().catch(() => null);
-    if (idToken) {
-      const updated = await updateWorkspaceSettings(idToken, {
-        sheetsAutoSync: false,
-        gmailAutoOrderEmail: false,
-      }).catch(() => null);
-      if (updated?.settings) {
-        setWorkspaceSettings(updated.settings);
-      }
-    }
-  }, [clearGoogleAccessToken, getIdToken]);
+  }, [clearGoogleAccessToken]);
 
   const createAndLinkSpreadsheet = useCallback(
     async (title: string): Promise<{ metadata: SpreadsheetMetadata; syncedOrderCount: number }> => {
@@ -731,6 +873,11 @@ export function AdminWorkspaceProvider({
         ...prev.filter((item) => item.id !== latestMeta.spreadsheetId),
       ]);
 
+      writePersistedWorkspacePrefs(user?.uid, {
+        spreadsheetId: latestMeta.spreadsheetId,
+        spreadsheetTitle: latestMeta.title,
+        spreadsheetUrl: latestMeta.spreadsheetUrl,
+      });
       if (idToken) {
         const updated = await updateWorkspaceSettings(idToken, {
           spreadsheetId: latestMeta.spreadsheetId,
@@ -748,7 +895,7 @@ export function AdminWorkspaceProvider({
         syncedOrderCount: orderRows ? Math.max(0, orderRows.length - 1) : 0,
       };
     },
-    [getIdToken, loadSheetTabRows, menuItems, paymentLedger?.transactions, runWithGoogleToken, users]
+    [getIdToken, loadSheetTabRows, menuItems, paymentLedger?.transactions, runWithGoogleToken, user?.uid, users]
   );
 
   const syncSingleDatasetNow = useCallback(
@@ -955,6 +1102,13 @@ export function AdminWorkspaceProvider({
       const idToken = await getIdToken();
       if (!idToken) throw new Error('missing_auth');
       if (enabled && selectedMeta) {
+        writePersistedWorkspacePrefs(user?.uid, {
+          sheetsAutoSync: true,
+          sheetsExplicitlyDisabled: false,
+          spreadsheetId: selectedMeta.spreadsheetId,
+          spreadsheetTitle: selectedMeta.title,
+          spreadsheetUrl: selectedMeta.spreadsheetUrl,
+        });
         const updated = await updateWorkspaceSettings(idToken, {
           spreadsheetId: selectedMeta.spreadsheetId,
           spreadsheetTitle: selectedMeta.title,
@@ -966,6 +1120,10 @@ export function AdminWorkspaceProvider({
         lastTabSignaturesRef.current = {};
         await syncAllTabsNow(true, selectedMeta);
       } else {
+        writePersistedWorkspacePrefs(user?.uid, {
+          sheetsAutoSync: enabled,
+          sheetsExplicitlyDisabled: !enabled,
+        });
         const updated = await updateWorkspaceSettings(idToken, {
           sheetsAutoSync: enabled,
         });
@@ -973,7 +1131,7 @@ export function AdminWorkspaceProvider({
         setEmailConfigured(updated.emailConfigured);
       }
     },
-    [getIdToken, selectedMeta, syncAllTabsNow]
+    [getIdToken, selectedMeta, syncAllTabsNow, user?.uid]
   );
 
   const linkAndEnableAutoSync = useCallback(
@@ -981,6 +1139,13 @@ export function AdminWorkspaceProvider({
       const idToken = await getIdToken();
       if (!idToken) throw new Error('missing_auth');
       const meta = await selectSpreadsheet(spreadsheetId);
+      writePersistedWorkspacePrefs(user?.uid, {
+        sheetsAutoSync: true,
+        sheetsExplicitlyDisabled: false,
+        spreadsheetId: meta.spreadsheetId,
+        spreadsheetTitle: meta.title,
+        spreadsheetUrl: meta.spreadsheetUrl,
+      });
       const updated = await updateWorkspaceSettings(idToken, {
         spreadsheetId: meta.spreadsheetId,
         spreadsheetTitle: meta.title,
@@ -993,7 +1158,7 @@ export function AdminWorkspaceProvider({
       await syncAllTabsNow(true, meta);
       return meta;
     },
-    [getIdToken, selectSpreadsheet, syncAllTabsNow]
+    [getIdToken, selectSpreadsheet, syncAllTabsNow, user?.uid]
   );
 
   const sendOrderReceiptViaGmailNow = useCallback(
@@ -1128,17 +1293,45 @@ export function AdminWorkspaceProvider({
     async (enabled: boolean) => {
       const idToken = await getIdToken();
       if (!idToken) throw new Error('missing_auth');
+      const enabledAt = enabled
+        ? workspaceSettings?.gmailAutoEnabledAt || new Date().toISOString()
+        : '';
+
+      writePersistedWorkspacePrefs(user?.uid, {
+        gmailAutoOrderEmail: enabled,
+        gmailAutoEnabledAt: enabledAt,
+        gmailAutoExplicitlyDisabled: !enabled,
+      });
+      setWorkspaceSettings((prev) => ({
+        spreadsheetId: prev?.spreadsheetId || '',
+        spreadsheetTitle: prev?.spreadsheetTitle || '',
+        spreadsheetUrl: prev?.spreadsheetUrl || '',
+        sheetsAutoSync: prev?.sheetsAutoSync || false,
+        gmailAutoOrderEmail: enabled,
+        gmailAutoEnabledAt: enabledAt,
+        lastSheetsSyncAt: prev?.lastSheetsSyncAt || '',
+        updatedAt: new Date().toISOString(),
+      }));
+
       const [updated, statusRes] = await Promise.all([
-        updateWorkspaceSettings(idToken, { gmailAutoOrderEmail: enabled }),
+        updateWorkspaceSettings(idToken, {
+          gmailAutoOrderEmail: enabled,
+          ...(enabled ? { gmailAutoEnabledAt: enabledAt } : {}),
+        }),
         fetchOrderEmailStatus(idToken),
       ]);
       setWorkspaceSettings(updated.settings);
       setEmailConfigured(updated.emailConfigured);
+      writePersistedWorkspacePrefs(user?.uid, {
+        gmailAutoOrderEmail: updated.settings.gmailAutoOrderEmail,
+        gmailAutoEnabledAt: updated.settings.gmailAutoEnabledAt,
+        gmailAutoExplicitlyDisabled: !updated.settings.gmailAutoOrderEmail,
+      });
       if (statusRes) {
         setEmailDispatches(statusRes.dispatches);
       }
     },
-    [getIdToken]
+    [getIdToken, user?.uid, workspaceSettings?.gmailAutoEnabledAt]
   );
 
   const sendGmailAction = useCallback(

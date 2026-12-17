@@ -49,6 +49,7 @@ export async function updateWorkspaceSettings(
     spreadsheetUrl?: string;
     sheetsAutoSync?: boolean;
     gmailAutoOrderEmail?: boolean;
+    gmailAutoEnabledAt?: string;
     lastSheetsSyncAt?: string;
   }
 ): Promise<{ settings: WorkspaceSettings; emailConfigured: boolean }> {

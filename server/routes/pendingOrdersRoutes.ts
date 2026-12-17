@@ -4,6 +4,15 @@ import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import { db } from '../../db/database.ts';
 import { asyncHandler } from '../asyncHandler.ts';
+import { appendAuditLog } from '../engine/auditLogger.ts';
+import { enqueueDomainEventInTx, scheduleEventBusDispatch } from '../engine/eventBus.ts';
+import { extractIdempotencyKey, IdempotencyError, runAtomicWithIdempotency } from '../engine/idempotency.ts';
+import {
+  cancelAndRefundOrderViaEngine,
+  OrderWorkflowError,
+  upsertOrderExecutionInTx,
+} from '../engine/orderWorkflowService.ts';
+import { OrderStateMachineError } from '../engine/stateMachine.ts';
 import { requireFirebaseVerifiedUser, type AuthenticatedRequest } from '../firebaseAuth.ts';
 import { buildTrackOrderUrl, isMailerConfigured, sendOrderNotificationEmail } from '../mailer.ts';
 import {
@@ -153,14 +162,19 @@ pendingOrdersRouter.post(
     }
 
     const callerRole = await fetchCallerFirestoreRole(req);
-    if (callerRole === 'waste_collector') {
-      res.status(403).json({ error: 'forbidden_for_collector' });
+    if (callerRole === 'waste_collector' || callerRole === 'staff_unverified') {
+      res.status(403).json({
+        error:
+          callerRole === 'staff_unverified'
+            ? 'staff_verification_pending'
+            : 'forbidden_for_collector',
+      });
       return;
     }
 
     const orderType = body.orderType === 'walk_in' ? 'walk_in' : 'online';
     if (orderType === 'walk_in') {
-      if (callerRole !== 'staff' && callerRole !== 'admin') {
+      if (callerRole !== 'staff') {
         res.status(403).json({ error: 'staff_only' });
         return;
       }
@@ -268,7 +282,22 @@ pendingOrdersRouter.post(
       };
     });
 
-    const orderNumber = generateOrderNumber();
+    let idempotencyKey: string | null = null;
+    try {
+      idempotencyKey = extractIdempotencyKey(req);
+    } catch (err) {
+      if (err instanceof IdempotencyError) {
+        res.status(err.httpStatus).json({ error: err.code, message: err.message });
+        return;
+      }
+      throw err;
+    }
+
+    const rawBodyOrderNumber =
+      typeof body.orderNumber === 'string' && /^[A-Z0-9-]{4,24}$/.test(body.orderNumber.trim().toUpperCase())
+        ? body.orderNumber.trim().toUpperCase()
+        : '';
+    const orderNumber = rawBodyOrderNumber || generateOrderNumber();
     const orderDate = getTodayIsoDate();
     const nowIso = new Date().toISOString();
     const roundedTotal = Math.round(totalAmount * 100) / 100;
@@ -300,19 +329,124 @@ pendingOrdersRouter.post(
       updated_at: nowIso,
     };
 
-    db.prepare(
-      `INSERT INTO pending_orders (
-        id, order_number, user_id, customer_name, campus_id, notify_email,
-        order_type, status, payment_method, payment_status, payment_ref,
-        confirmed_order_id, total_amount, order_date, items_summary, items_json,
-        estimated_prep_minutes, has_made_to_order, created_at, updated_at
-      ) VALUES (
-        @id, @order_number, @user_id, @customer_name, @campus_id, @notify_email,
-        @order_type, @status, @payment_method, @payment_status, @payment_ref,
-        @confirmed_order_id, @total_amount, @order_date, @items_summary, @items_json,
-        @estimated_prep_minutes, @has_made_to_order, @created_at, @updated_at
-      )`
-    ).run(row);
+    let outcome;
+    try {
+      outcome = runAtomicWithIdempotency({
+        rawKey: idempotencyKey,
+        scope: 'create_pending_order',
+        actorUid: caller.uid,
+        payload: {
+          orderType,
+          customerName,
+          campusId,
+          paymentMethod,
+          items: enrichedItems.map((l) => ({ item_id: l.item_id, quantity: l.quantity })),
+        },
+        executeInTx: () => {
+          db.prepare(
+            `INSERT INTO pending_orders (
+              id, order_number, user_id, customer_name, campus_id, notify_email,
+              order_type, status, payment_method, payment_status, payment_ref,
+              confirmed_order_id, total_amount, order_date, items_summary, items_json,
+              estimated_prep_minutes, has_made_to_order, created_at, updated_at
+            ) VALUES (
+              @id, @order_number, @user_id, @customer_name, @campus_id, @notify_email,
+              @order_type, @status, @payment_method, @payment_status, @payment_ref,
+              @confirmed_order_id, @total_amount, @order_date, @items_summary, @items_json,
+              @estimated_prep_minutes, @has_made_to_order, @created_at, @updated_at
+            )`
+          ).run(row);
+
+          upsertOrderExecutionInTx({
+            orderId: row.id,
+            pendingOrderId: row.id,
+            orderNumber: row.order_number,
+            userId: row.user_id,
+            customerName: row.customer_name,
+            campusId: row.campus_id,
+            notifyEmail: row.notify_email,
+            orderType: row.order_type,
+            status: 'pending_payment',
+            paymentMethod: row.payment_method,
+            paymentStatus: 'pending',
+            paymentRef: '',
+            totalAmount: row.total_amount,
+            orderDate: row.order_date,
+            estimatedPrepMinutes: Number(row.estimated_prep_minutes ?? 0),
+            hasMadeToOrder: Number(row.has_made_to_order ?? 0) === 1,
+            items: enrichedItems,
+            createdAt: nowIso,
+            actorUid: caller.uid,
+            actorRole: callerRole,
+            actorEmail: caller.email || '',
+            ipAddress: req.ip || '',
+            language,
+            emitEvent: false,
+          });
+
+          appendAuditLog({
+            actorUid: caller.uid,
+            actorRole: callerRole,
+            actorEmail: caller.email || '',
+            action: 'order.pending_created',
+            entityType: 'order',
+            entityId: row.id,
+            fromState: '',
+            toState: 'pending_payment',
+            idempotencyKey: idempotencyKey || '',
+            ipAddress: req.ip || '',
+            metadata: {
+              orderNumber: row.order_number,
+              orderType: row.order_type,
+              paymentMethod: row.payment_method,
+              totalAmount: row.total_amount,
+            },
+            createdAt: nowIso,
+          });
+
+          enqueueDomainEventInTx({
+            eventType: 'order.created',
+            aggregateId: row.id,
+            payload: {
+              orderId: row.id,
+              orderNumber: row.order_number,
+              orderType: row.order_type,
+              customerName: row.customer_name,
+              campusId: row.campus_id,
+              notifyEmail: row.notify_email,
+              paymentMethod: row.payment_method,
+              paymentStatus: 'pending',
+              totalAmount: row.total_amount,
+              orderDate: row.order_date,
+              estimatedPrepMinutes: Number(row.estimated_prep_minutes ?? 0),
+              hasMadeToOrder: Number(row.has_made_to_order ?? 0) === 1,
+              language,
+              items: enrichedItems,
+            },
+            createdAt: nowIso,
+          });
+
+          return {
+            status: 201,
+            body: {
+              ok: true,
+              order: mapRowToApiOrder(row),
+            },
+          };
+        },
+      });
+    } catch (err) {
+      if (err instanceof IdempotencyError) {
+        res.status(err.httpStatus).json({ error: err.code, message: err.message });
+        return;
+      }
+      throw err;
+    }
+
+    if (outcome.replayed) {
+      res.status(outcome.status).json(outcome.body);
+      return;
+    }
 
     const delivery = await dispatchEmailAlert({
       row,
@@ -320,10 +454,11 @@ pendingOrdersRouter.post(
       event: 'payment_pending',
       language,
     });
+    scheduleEventBusDispatch();
 
     res.status(201).json({
       ok: true,
-      order: mapRowToApiOrder(row),
+      order: outcome.body.order,
       delivery,
     });
   })
@@ -335,8 +470,10 @@ pendingOrdersRouter.get(
   requireFirebaseVerifiedUser,
   asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const role = await fetchCallerFirestoreRole(req);
-    if (role === 'waste_collector') {
-      res.status(403).json({ error: 'forbidden_for_collector' });
+    if (role === 'waste_collector' || role === 'staff_unverified') {
+      res.status(403).json({
+        error: role === 'staff_unverified' ? 'staff_verification_pending' : 'forbidden_for_collector',
+      });
       return;
     }
     const caller = req.firebaseUser!;
@@ -365,8 +502,10 @@ pendingOrdersRouter.get(
   requireFirebaseVerifiedUser,
   asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const role = await fetchCallerFirestoreRole(req);
-    if (role !== 'staff' && role !== 'admin') {
-      res.status(403).json({ error: 'staff_only' });
+    if (role !== 'staff') {
+      res.status(403).json({
+        error: role === 'staff_unverified' ? 'staff_verification_pending' : 'staff_only',
+      });
       return;
     }
 
@@ -435,7 +574,7 @@ pendingOrdersRouter.post(
     }
     if (row.user_id !== caller.uid) {
       const role = await fetchCallerFirestoreRole(req);
-      if (role !== 'staff' && role !== 'admin') {
+      if (role !== 'staff') {
         res.status(403).json({ error: 'forbidden' });
         return;
       }
@@ -445,14 +584,69 @@ pendingOrdersRouter.post(
       return;
     }
 
-    db.prepare(
-      `UPDATE pending_orders
-       SET confirmed_order_id = ?, updated_at = ?
-       WHERE id = ?`
-    ).run(confirmedOrderId, new Date().toISOString(), id);
+    const linkRole = row.user_id === caller.uid ? 'student' : 'staff';
+    const parsedItems = mapRowToApiOrder(row).items;
+    const nowIso = new Date().toISOString();
 
-    linkTransactionConfirmedOrder(id, confirmedOrderId);
-    res.json({ ok: true });
+    const linkTx = db.transaction(() => {
+      db.prepare(
+        `UPDATE pending_orders
+         SET confirmed_order_id = ?, updated_at = ?
+         WHERE id = ?`
+      ).run(confirmedOrderId, nowIso, id);
+
+      linkTransactionConfirmedOrder(id, confirmedOrderId);
+
+      const { insight } = upsertOrderExecutionInTx({
+        orderId: confirmedOrderId,
+        pendingOrderId: row.id,
+        orderNumber: row.order_number,
+        userId: row.user_id,
+        customerName: row.customer_name,
+        campusId: row.campus_id,
+        notifyEmail: row.notify_email,
+        orderType: row.order_type,
+        status: 'received',
+        paymentMethod: row.payment_method,
+        paymentStatus: 'paid',
+        paymentRef: row.payment_ref,
+        totalAmount: row.total_amount,
+        orderDate: row.order_date,
+        estimatedPrepMinutes: Number(row.estimated_prep_minutes ?? 0),
+        hasMadeToOrder: Number(row.has_made_to_order ?? 0) === 1,
+        items: parsedItems,
+        createdAt: row.created_at,
+        actorUid: caller.uid,
+        actorRole: linkRole,
+        actorEmail: caller.email || '',
+        ipAddress: req.ip || '',
+        emitEvent: false,
+      });
+
+      appendAuditLog({
+        actorUid: caller.uid,
+        actorRole: linkRole,
+        actorEmail: caller.email || '',
+        action: 'order.linked_confirmed_id',
+        entityType: 'order',
+        entityId: confirmedOrderId,
+        fromState: row.status,
+        toState: 'received',
+        ipAddress: req.ip || '',
+        metadata: {
+          pendingOrderId: row.id,
+          orderNumber: row.order_number,
+          fifoPosition: insight?.fifoPosition ?? 0,
+          etaMinutes: insight?.etaMinutes ?? 0,
+        },
+        createdAt: nowIso,
+      });
+
+      return insight;
+    });
+
+    const insight = linkTx.immediate();
+    res.json({ ok: true, queueInsight: insight });
   })
 );
 
@@ -462,8 +656,10 @@ pendingOrdersRouter.post(
   requireFirebaseVerifiedUser,
   asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const role = await fetchCallerFirestoreRole(req);
-    if (role !== 'staff' && role !== 'admin') {
-      res.status(403).json({ error: 'staff_only' });
+    if (role !== 'staff') {
+      res.status(403).json({
+        error: role === 'staff_unverified' ? 'staff_verification_pending' : 'staff_only',
+      });
       return;
     }
 
@@ -500,59 +696,170 @@ pendingOrdersRouter.post(
       return;
     }
 
+    const caller = req.firebaseUser!;
+    let idempotencyKey: string | null = null;
+    try {
+      idempotencyKey = extractIdempotencyKey(req);
+    } catch (err) {
+      if (err instanceof IdempotencyError) {
+        res.status(err.httpStatus).json({ error: err.code, message: err.message });
+        return;
+      }
+      throw err;
+    }
+
     const nowIso = new Date().toISOString();
     const merchant = getMerchantSettlementAccount();
+    const parsedItems = mapRowToApiOrder(row).items;
 
-    const commitStaffConfirmTx = db.transaction((): boolean => {
-      const updateRes = db
-        .prepare(
-          `UPDATE pending_orders
-           SET status = 'received',
-               payment_status = 'paid',
-               payment_method = ?,
-               payment_ref = ?,
-               confirmed_order_id = ?,
-               updated_at = ?
-           WHERE id = ? AND status = 'pending_payment'`
-        )
-        .run(paymentMethod, paymentRef, confirmedOrderId, nowIso, id);
+    let outcome;
+    try {
+      outcome = runAtomicWithIdempotency<Record<string, unknown>>({
+        rawKey: idempotencyKey,
+        scope: `staff_confirm:${id}`,
+        actorUid: caller.uid,
+        payload: { id, paymentMethod, paymentRef, confirmedOrderId },
+        executeInTx: () => {
+          const updateRes = db
+            .prepare(
+              `UPDATE pending_orders
+               SET status = 'received',
+                   payment_status = 'paid',
+                   payment_method = ?,
+                   payment_ref = ?,
+                   confirmed_order_id = ?,
+                   updated_at = ?
+               WHERE id = ? AND status = 'pending_payment'`
+            )
+            .run(paymentMethod, paymentRef, confirmedOrderId, nowIso, id);
 
-      if (updateRes.changes !== 1) {
-        return false;
-      }
+          if (updateRes.changes !== 1) {
+            return { status: 409, body: { error: 'already_processed' } };
+          }
 
-      recordPaymentTransaction({
-        id: `tx_${randomUUID().replace(/-/g, '').slice(0, 20)}`,
-        pending_order_id: row.id,
-        confirmed_order_id: confirmedOrderId,
-        order_number: row.order_number,
-        user_id: row.user_id,
-        customer_name: row.customer_name,
-        campus_id: row.campus_id,
-        amount: row.total_amount,
-        currency: 'INR',
-        payment_channel: paymentMethod === 'upi' ? 'upi' : 'counter',
-        payment_method: paymentMethod,
-        instrument_detail:
-          paymentMethod === 'cash_counter'
-            ? 'Cash at Counter'
-            : paymentMethod === 'upi'
-              ? 'Direct UPI (Staff Verified)'
-              : `Counter (${paymentMethod.toUpperCase()})`,
-        payment_ref: paymentRef,
-        status: 'verified',
-        settled_to_name: merchant.account_holder_name,
-        settled_to_bank: merchant.bank_name,
-        settled_to_account_last4: merchant.account_last4,
-        settled_to_ifsc: merchant.ifsc_code,
-        settled_to_upi: merchant.upi_id,
-        created_at: nowIso,
+          recordPaymentTransaction({
+            id: `tx_${randomUUID().replace(/-/g, '').slice(0, 20)}`,
+            pending_order_id: row.id,
+            confirmed_order_id: confirmedOrderId,
+            order_number: row.order_number,
+            user_id: row.user_id,
+            customer_name: row.customer_name,
+            campus_id: row.campus_id,
+            amount: row.total_amount,
+            currency: 'INR',
+            payment_channel: paymentMethod === 'upi' ? 'upi' : 'counter',
+            payment_method: paymentMethod,
+            instrument_detail:
+              paymentMethod === 'cash_counter'
+                ? 'Cash at Counter'
+                : paymentMethod === 'upi'
+                  ? 'Direct UPI (Staff Verified)'
+                  : `Counter (${paymentMethod.toUpperCase()})`,
+            payment_ref: paymentRef,
+            status: 'verified',
+            settled_to_name: merchant.account_holder_name,
+            settled_to_bank: merchant.bank_name,
+            settled_to_account_last4: merchant.account_last4,
+            settled_to_ifsc: merchant.ifsc_code,
+            settled_to_upi: merchant.upi_id,
+            created_at: nowIso,
+          });
+
+          const { insight } = upsertOrderExecutionInTx({
+            orderId: confirmedOrderId,
+            pendingOrderId: row.id,
+            orderNumber: row.order_number,
+            userId: row.user_id,
+            customerName: row.customer_name,
+            campusId: row.campus_id,
+            notifyEmail: row.notify_email,
+            orderType: row.order_type,
+            status: 'received',
+            paymentMethod,
+            paymentStatus: 'paid',
+            paymentRef,
+            totalAmount: row.total_amount,
+            orderDate: row.order_date,
+            estimatedPrepMinutes: Number(row.estimated_prep_minutes ?? 0),
+            hasMadeToOrder: Number(row.has_made_to_order ?? 0) === 1,
+            items: parsedItems,
+            createdAt: row.created_at,
+            actorUid: caller.uid,
+            actorRole: role,
+            actorEmail: caller.email || '',
+            ipAddress: req.ip || '',
+            language,
+            emitEvent: false,
+          });
+
+          appendAuditLog({
+            actorUid: caller.uid,
+            actorRole: role,
+            actorEmail: caller.email || '',
+            action: 'payment.staff_confirmed',
+            entityType: 'order',
+            entityId: confirmedOrderId,
+            fromState: 'pending_payment',
+            toState: 'received',
+            idempotencyKey: idempotencyKey || '',
+            ipAddress: req.ip || '',
+            metadata: {
+              pendingOrderId: row.id,
+              orderNumber: row.order_number,
+              paymentMethod,
+              paymentRef,
+              fifoPosition: insight?.fifoPosition ?? 0,
+              etaMinutes: insight?.etaMinutes ?? 0,
+            },
+            createdAt: nowIso,
+          });
+
+          enqueueDomainEventInTx({
+            eventType: 'order.payment_confirmed',
+            aggregateId: confirmedOrderId,
+            payload: {
+              orderId: confirmedOrderId,
+              orderNumber: row.order_number,
+              orderType: row.order_type,
+              customerName: row.customer_name,
+              campusId: row.campus_id,
+              notifyEmail: row.notify_email,
+              paymentMethod,
+              paymentStatus: 'paid',
+              paymentRef,
+              totalAmount: row.total_amount,
+              orderDate: row.order_date,
+              estimatedPrepMinutes: Number(row.estimated_prep_minutes ?? 0),
+              hasMadeToOrder: Number(row.has_made_to_order ?? 0) === 1,
+              language,
+              items: parsedItems,
+            },
+            createdAt: nowIso,
+          });
+
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              queueInsight: insight,
+            },
+          };
+        },
       });
-      return true;
-    });
+    } catch (err) {
+      if (err instanceof IdempotencyError) {
+        res.status(err.httpStatus).json({ error: err.code, message: err.message });
+        return;
+      }
+      throw err;
+    }
 
-    if (!commitStaffConfirmTx.immediate()) {
-      res.status(409).json({ error: 'already_processed' });
+    if (outcome.status !== 200) {
+      res.status(outcome.status).json(outcome.body);
+      return;
+    }
+    if (outcome.replayed) {
+      res.status(outcome.status).json(outcome.body);
       return;
     }
 
@@ -573,10 +880,12 @@ pendingOrdersRouter.post(
       event: 'received',
       language,
     });
+    scheduleEventBusDispatch();
 
     res.json({
       ok: true,
       order: mapped,
+      queueInsight: outcome.body.queueInsight ?? null,
       delivery,
     });
   })
@@ -602,12 +911,10 @@ pendingOrdersRouter.post(
       return;
     }
 
-    if (row.user_id !== caller.uid) {
-      const role = await fetchCallerFirestoreRole(req);
-      if (role !== 'staff' && role !== 'admin') {
-        res.status(403).json({ error: 'forbidden' });
-        return;
-      }
+    const role = await fetchCallerFirestoreRole(req);
+    if (row.user_id !== caller.uid && role !== 'staff' && role !== 'admin') {
+      res.status(403).json({ error: 'forbidden' });
+      return;
     }
 
     if (row.status !== 'pending_payment') {
@@ -617,36 +924,78 @@ pendingOrdersRouter.post(
 
     const body = (req.body as Record<string, unknown>) ?? {};
     const language = body.language === 'hi' ? 'hi' : 'en';
-    const nowIso = new Date().toISOString();
+    const reason = typeof body.reason === 'string' ? body.reason : '';
+    const mappedBefore = mapRowToApiOrder(row);
 
-    const cancelRes = db
-      .prepare(
-        `UPDATE pending_orders
-         SET status = 'cancelled',
-             updated_at = ?
-         WHERE id = ? AND status = 'pending_payment'`
-      )
-      .run(nowIso, id);
+    let idempotencyKey: string | null = null;
+    try {
+      idempotencyKey = extractIdempotencyKey(req);
+      const outcome = cancelAndRefundOrderViaEngine({
+        rawKey: idempotencyKey,
+        orderIdOrNumber: row.id,
+        reason,
+        actorUid: caller.uid,
+        actorRole: row.user_id === caller.uid ? 'student' : role,
+        actorEmail: caller.email || '',
+        ipAddress: req.ip || '',
+        language,
+        fallbackSnapshot: {
+          orderId: row.id,
+          pendingOrderId: row.id,
+          orderNumber: row.order_number,
+          userId: row.user_id,
+          customerName: row.customer_name,
+          campusId: row.campus_id,
+          notifyEmail: row.notify_email,
+          orderType: row.order_type,
+          status: row.status,
+          paymentMethod: row.payment_method,
+          paymentStatus: row.payment_status,
+          paymentRef: row.payment_ref,
+          totalAmount: row.total_amount,
+          orderDate: row.order_date,
+          estimatedPrepMinutes: Number(row.estimated_prep_minutes ?? 0),
+          hasMadeToOrder: Number(row.has_made_to_order ?? 0) === 1,
+          items: mappedBefore.items,
+          createdAt: row.created_at,
+          language,
+        },
+      });
 
-    if (cancelRes.changes !== 1) {
-      res.status(409).json({ error: 'cannot_cancel' });
-      return;
+      if (outcome.replayed) {
+        res.status(outcome.status).json(outcome.body);
+        return;
+      }
+
+      const updatedRow: PendingOrderRow = {
+        ...row,
+        status: 'cancelled',
+        updated_at: new Date().toISOString(),
+      };
+      const mapped = mapRowToApiOrder(updatedRow);
+      const delivery = await dispatchEmailAlert({
+        row: updatedRow,
+        items: mapped.items,
+        event: 'cancelled',
+        language,
+      });
+
+      res.json({
+        ok: true,
+        order: mapped,
+        refund: outcome.body.refund ?? null,
+        delivery,
+      });
+    } catch (err) {
+      if (err instanceof IdempotencyError) {
+        res.status(err.httpStatus).json({ error: err.code, message: err.message });
+        return;
+      }
+      if (err instanceof OrderStateMachineError || err instanceof OrderWorkflowError) {
+        res.status(err.httpStatus).json({ error: err.code, message: err.message });
+        return;
+      }
+      throw err;
     }
-
-    const updatedRow: PendingOrderRow = {
-      ...row,
-      status: 'cancelled',
-      updated_at: nowIso,
-    };
-
-    const mapped = mapRowToApiOrder(updatedRow);
-    const delivery = await dispatchEmailAlert({
-      row: updatedRow,
-      items: mapped.items,
-      event: 'cancelled',
-      language,
-    });
-
-    res.json({ ok: true, order: mapped, delivery });
   })
 );

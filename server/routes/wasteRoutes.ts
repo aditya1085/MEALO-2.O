@@ -15,6 +15,12 @@ import {
   type AppUserRole,
 } from '../paymentStore.ts';
 import {
+  isSmsConfigured,
+  normalizePhoneE164,
+  sendWastePickupPhoneAlert,
+  type CollectorPhoneDispatchSummary,
+} from '../smsNotifier.ts';
+import {
   buildWasteRecordsCsv,
   cancelAvailableWasteRequest,
   claimAvailableWasteRequest,
@@ -24,30 +30,46 @@ import {
   createWasteCollectionRequest,
   createWasteNotification,
   getCanteenById,
+  getCanteenThresholdSummary,
   getStaffCanteenAssignment,
   getTodayIsoDate,
   getWasteCollectorByUid,
   getWasteRecordById,
+  linkUnrequestedFoodWasteLogsToRequest,
+  listAllCanteenThresholds,
   listAvailableWasteRequests,
   listCanteens,
   listCollectorAcceptedRequests,
   listCollectorCompletedRequests,
+  listDailyFoodWasteLogs,
+  listDishwashingWaterLogs,
+  listRecentTrayReturns,
   listStaffByCanteen,
   listStaffWasteRecords,
+  listStudentTrayReturns,
   listWasteCollectors,
   listWasteNotifications,
+  logDailyFoodWaste,
+  logDishwashingWater,
   markAllWasteNotificationsRead,
   markWasteNotificationRead,
   queryAdminWasteRecords,
+  recordStudentTrayReturn,
+  recordWasteCollectionEntry,
   setStaffCanteenAssignment,
   updateAvailableWasteRequest,
+  updateCanteenThresholdKg,
   updateCollectorTaskStatus,
   updateWasteCollectorById,
   upsertWasteCollector,
+  type FoodWasteLogSource,
+  type TrayLeftoverLevel,
   type WasteCategory,
+  type WasteNotificationEvent,
   type WasteRecordRow,
   type WasteRequestStatus,
   type WasteUnit,
+  type WaterWashMethod,
 } from '../wasteStore.ts';
 
 interface WasteAuthedRequest extends AuthenticatedRequest {
@@ -56,11 +78,16 @@ interface WasteAuthedRequest extends AuthenticatedRequest {
 
 const VALID_WASTE_TYPES = new Set<WasteCategory>(['solid', 'liquid', 'compostable', 'recyclable']);
 const VALID_UNITS = new Set<WasteUnit>(['kg', 'liters']);
+const VALID_LEFTOVER_LEVELS = new Set<TrayLeftoverLevel>(['none', 'light', 'moderate', 'heavy']);
+const VALID_WASH_METHODS = new Set<WaterWashMethod>(['eco_rinse', 'standard_wash', 'recycled_greywater']);
+const VALID_FOOD_WASTE_SOURCES = new Set<FoodWasteLogSource>(['returned_trays', 'kitchen_prep', 'unsold_food']);
 const VALID_STATUSES = new Set<WasteRequestStatus>([
   'available',
   'accepted',
   'on_the_way',
   'collected',
+  'composting',
+  'delivered_to_garden',
   'completed',
   'cancelled',
 ]);
@@ -122,34 +149,69 @@ function resolveAdminAlertEmail(): string {
   return 'adityatripathi8989@gmail.com';
 }
 
-async function notifyAllActiveCollectorsOfPublishedRequest(record: WasteRecordRow): Promise<void> {
+async function notifyAllActiveCollectorsOfPublishedRequest(
+  record: WasteRecordRow
+): Promise<CollectorPhoneDispatchSummary> {
   const activeCollectors = listWasteCollectors(true);
-  if (activeCollectors.length === 0) return;
+  const configured = isSmsConfigured();
+  if (activeCollectors.length === 0) {
+    return {
+      configured,
+      totalCollectors: 0,
+      totalWithPhone: 0,
+      sentCount: 0,
+      failedCount: 0,
+    };
+  }
 
   const qtyLabel = `${record.quantity} ${record.unit}`;
   const typeLabel = formatWasteTypeLabel(record.waste_type);
   const scheduleLabel = formatScheduleLabel(record);
   const title = `New Waste Pickup Available (${record.request_code})`;
-  const message = `${record.canteen_name} published ${qtyLabel} of ${typeLabel} at ${record.pickup_location} (${scheduleLabel}). Open Available Waste Requests to accept.`;
+  const message = `${record.canteen_name} needs ${qtyLabel} of ${typeLabel} collected from ${record.pickup_location} (${scheduleLabel}). Open Available Requests to accept.`;
+
+  let totalWithPhone = 0;
+  let sentCount = 0;
+  let failedCount = 0;
 
   await Promise.allSettled(
     activeCollectors.map(async (collector) => {
-      let emailSent = false;
-      if (collector.email && EMAIL_RE.test(collector.email)) {
-        const emailRes = await sendWasteNotificationEmail({
-          to: collector.email,
-          recipientName: collector.name,
-          title,
-          message,
+      const e164 = normalizePhoneE164(collector.phone || '');
+      if (e164) totalWithPhone += 1;
+
+      const [emailRes, smsRes] = await Promise.all([
+        collector.email && EMAIL_RE.test(collector.email)
+          ? sendWasteNotificationEmail({
+              to: collector.email,
+              recipientName: collector.name,
+              title,
+              message,
+              requestCode: record.request_code,
+              canteenName: record.canteen_name,
+              wasteType: typeLabel,
+              quantityLabel: qtyLabel,
+              pickupLocation: record.pickup_location,
+              scheduleLabel,
+              portalPath: '/waste_collector',
+            }).catch(() => ({ sent: false }))
+          : Promise.resolve({ sent: false }),
+        sendWastePickupPhoneAlert({
+          to: collector.phone || '',
+          collectorName: collector.name,
           requestCode: record.request_code,
           canteenName: record.canteen_name,
           wasteType: typeLabel,
           quantityLabel: qtyLabel,
           pickupLocation: record.pickup_location,
           scheduleLabel,
-          portalPath: '/waste_collector',
-        }).catch(() => ({ sent: false }));
-        emailSent = emailRes.sent;
+          instructions: record.collection_instructions || record.description,
+        }),
+      ]);
+
+      if (smsRes.sent) {
+        sentCount += 1;
+      } else if (e164 && configured) {
+        failedCount += 1;
       }
 
       createWasteNotification({
@@ -160,15 +222,33 @@ async function notifyAllActiveCollectorsOfPublishedRequest(record: WasteRecordRo
         eventType: 'request_published',
         title,
         message,
-        emailSent,
+        emailSent: emailRes.sent,
+        smsSent: smsRes.sent,
+        smsTarget: smsRes.target,
+        smsError: smsRes.error,
       });
     })
   );
+
+  return {
+    configured,
+    totalCollectors: activeCollectors.length,
+    totalWithPhone,
+    sentCount,
+    failedCount,
+  };
 }
 
 async function notifyCanteenStaffForRecord(params: {
   record: WasteRecordRow;
-  eventType: 'request_accepted' | 'request_completed';
+  eventType: Extract<
+    WasteNotificationEvent,
+    | 'request_accepted'
+    | 'request_collected'
+    | 'request_composting'
+    | 'request_garden_delivered'
+    | 'request_completed'
+  >;
   title: string;
   message: string;
 }): Promise<void> {
@@ -232,7 +312,7 @@ async function notifyCanteenStaffForRecord(params: {
   );
 }
 
-// First-line gate on EVERY /api/waste/* endpoint: verifies Firebase token AND blocks students unconditionally.
+// First-line gate on EVERY /api/waste/* endpoint: verifies Firebase token AND blocks students and unverified staff.
 async function requireWasteSystemAccess(
   req: WasteAuthedRequest,
   res: Response,
@@ -243,6 +323,10 @@ async function requireWasteSystemAccess(
     res.status(403).json({ error: 'students_forbidden' });
     return;
   }
+  if (role === 'staff_unverified') {
+    res.status(403).json({ error: 'staff_verification_pending' });
+    return;
+  }
   req.callerRole = role;
   next();
 }
@@ -250,7 +334,7 @@ async function requireWasteSystemAccess(
 function requireWasteRoles(...allowed: Array<'admin' | 'staff' | 'waste_collector'>) {
   return (req: WasteAuthedRequest, res: Response, next: NextFunction): void => {
     const role = req.callerRole;
-    if (!role || role === 'student' || !allowed.includes(role)) {
+    if (!role || role === 'student' || role === 'staff_unverified' || !allowed.includes(role)) {
       res.status(403).json({ error: 'forbidden_role' });
       return;
     }
@@ -260,7 +344,67 @@ function requireWasteRoles(...allowed: Array<'admin' | 'staff' | 'waste_collecto
 
 export const wasteRouter = Router();
 
-wasteRouter.use(requireFirebaseVerifiedUser, asyncHandler<WasteAuthedRequest>(requireWasteSystemAccess));
+wasteRouter.use(requireFirebaseVerifiedUser);
+
+// --- Step 4: Student Tray & Leftovers Return (Verified Student / Staff / Admin) ---
+
+wasteRouter.get(
+  '/student/tray-returns',
+  asyncHandler<WasteAuthedRequest>(async (req, res) => {
+    const role = await fetchCallerFirestoreRole(req);
+    if (role !== 'student' && role !== 'admin' && role !== 'staff') {
+      res.status(403).json({ error: 'forbidden_role' });
+      return;
+    }
+    const returns = listStudentTrayReturns(req.firebaseUser!.uid, 100);
+    res.json({ returns });
+  })
+);
+
+wasteRouter.post(
+  '/student/tray-returns',
+  asyncHandler<WasteAuthedRequest>(async (req, res) => {
+    const role = await fetchCallerFirestoreRole(req);
+    if (role !== 'student' && role !== 'admin' && role !== 'staff') {
+      res.status(403).json({ error: 'forbidden_role' });
+      return;
+    }
+    const caller = req.firebaseUser!;
+    const body = (req.body as Record<string, unknown>) ?? {};
+    const orderId = typeof body.orderId === 'string' ? body.orderId.trim() : '';
+    const orderNumber = typeof body.orderNumber === 'string' ? body.orderNumber.trim().slice(0, 40) : '';
+    const leftoverLevel =
+      typeof body.leftoverLevel === 'string' ? (body.leftoverLevel.trim() as TrayLeftoverLevel) : null;
+    const canteenId =
+      typeof body.canteenId === 'string' && SAFE_ID_RE.test(body.canteenId.trim())
+        ? body.canteenId.trim()
+        : 'canteen_main';
+    const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 300) : '';
+
+    if (!SAFE_ID_RE.test(orderId) || !orderNumber) {
+      res.status(400).json({ error: 'invalid_order_id' });
+      return;
+    }
+    if (!leftoverLevel || !VALID_LEFTOVER_LEVELS.has(leftoverLevel)) {
+      res.status(400).json({ error: 'invalid_leftover_level' });
+      return;
+    }
+
+    const trayReturn = recordStudentTrayReturn({
+      orderId,
+      orderNumber,
+      studentUid: caller.uid,
+      studentName: caller.name || caller.email || 'Student',
+      canteenId,
+      leftoverLevel,
+      notes,
+    });
+
+    res.status(201).json({ ok: true, trayReturn });
+  })
+);
+
+wasteRouter.use(asyncHandler<WasteAuthedRequest>(requireWasteSystemAccess));
 
 // --- Shared Canteens & Photo Upload ---
 
@@ -501,8 +645,9 @@ wasteRouter.post(
       typeof body.collectionInstructions === 'string'
         ? body.collectionInstructions.trim().slice(0, 500)
         : '';
-    const pickupLocation =
+    const rawLocation =
       typeof body.pickupLocation === 'string' ? body.pickupLocation.trim().slice(0, 140) : '';
+    const pickupLocation = rawLocation.length >= 2 ? rawLocation : canteen.location || canteen.name;
     const rawPickupDate = typeof body.pickupDate === 'string' ? body.pickupDate.trim() : '';
     const pickupDate = ISO_DATE_RE.test(rawPickupDate) ? rawPickupDate : getTodayIsoDate();
     const rawTime = typeof body.scheduledTime === 'string' ? body.scheduledTime.trim() : '';
@@ -548,14 +693,19 @@ wasteRouter.post(
       staffPhotoPath: photoPath,
     });
 
-    // Notify Admin AND broadcast to all active Waste Collectors
+    const linkedLogsCount =
+      body.linkUnrequestedLogs === true
+        ? linkUnrequestedFoodWasteLogsToRequest(canteen.id, record.id)
+        : 0;
+
+    // Notify Admin AND broadcast to all active Waste Collectors (in-app, email, and phone SMS)
     const adminEmail = resolveAdminAlertEmail();
     const qtyLabel = `${record.quantity} ${record.unit}`;
     const typeLabel = formatWasteTypeLabel(record.waste_type);
     const notifTitle = `New Waste Pickup Request from ${record.canteen_name}`;
     const notifMsg = `${record.staff_name} published ${qtyLabel} of ${typeLabel} at ${record.pickup_location} (${record.request_code}).`;
 
-    const [emailRes] = await Promise.all([
+    const [emailRes, phoneDispatch] = await Promise.all([
       sendWasteNotificationEmail({
         to: adminEmail,
         recipientName: 'MEALO Admin',
@@ -583,8 +733,393 @@ wasteRouter.post(
       emailSent: emailRes.sent,
     });
 
-    res.status(201).json({ ok: true, record });
+    res.status(201).json({
+      ok: true,
+      record,
+      phoneDispatch,
+      linkedLogsCount,
+      threshold: getCanteenThresholdSummary(canteen),
+    });
   })
+);
+
+// --- Step 5 & 6: Staff Water Usage, Daily Food Waste Log & Threshold Check ---
+
+wasteRouter.get(
+  '/staff/sustainability',
+  requireWasteRoles('staff', 'admin'),
+  (req: WasteAuthedRequest, res: Response) => {
+    const assignment = getStaffCanteenAssignment(req.firebaseUser!.uid) ?? null;
+    if (!assignment) {
+      res.json({
+        assignment: null,
+        threshold: null,
+        waterLogs: [],
+        foodWasteLogs: [],
+        trayReturns: listRecentTrayReturns(undefined, 25),
+      });
+      return;
+    }
+
+    const canteen = getCanteenById(assignment.canteen_id);
+    const threshold = canteen ? getCanteenThresholdSummary(canteen) : null;
+    const waterLogs = listDishwashingWaterLogs(assignment.canteen_id, 60);
+    const foodWasteLogs = listDailyFoodWasteLogs(assignment.canteen_id, 60);
+    const trayReturns = listRecentTrayReturns(undefined, 25);
+
+    res.json({
+      assignment,
+      threshold,
+      waterLogs,
+      foodWasteLogs,
+      trayReturns,
+    });
+  }
+);
+
+wasteRouter.post(
+  '/staff/water-logs',
+  requireWasteRoles('staff', 'admin'),
+  (req: WasteAuthedRequest, res: Response) => {
+    const caller = req.firebaseUser!;
+    const body = (req.body as Record<string, unknown>) ?? {};
+    const requestedCanteenId =
+      typeof body.canteenId === 'string' && SAFE_ID_RE.test(body.canteenId.trim())
+        ? body.canteenId.trim()
+        : '';
+
+    const assignment = getStaffCanteenAssignment(caller.uid);
+    const targetCanteenId =
+      req.callerRole === 'admin' && requestedCanteenId
+        ? requestedCanteenId
+        : assignment?.canteen_id || '';
+
+    if (!targetCanteenId) {
+      res.status(400).json({ error: 'canteen_not_assigned' });
+      return;
+    }
+
+    const canteen = getCanteenById(targetCanteenId);
+    if (!canteen) {
+      res.status(404).json({ error: 'canteen_not_found' });
+      return;
+    }
+
+    const traysWashed = Number(body.traysWashed ?? 0);
+    const waterLiters = Number(body.waterLiters);
+    const washMethod =
+      typeof body.washMethod === 'string' ? (body.washMethod.trim() as WaterWashMethod) : null;
+    const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 300) : '';
+    const rawDate = typeof body.logDate === 'string' ? body.logDate.trim() : '';
+    const logDate = ISO_DATE_RE.test(rawDate) ? rawDate : getTodayIsoDate();
+
+    if (!Number.isFinite(traysWashed) || traysWashed < 0 || traysWashed > 10000) {
+      res.status(400).json({ error: 'invalid_trays_washed' });
+      return;
+    }
+    if (!Number.isFinite(waterLiters) || waterLiters <= 0 || waterLiters > 50000) {
+      res.status(400).json({ error: 'invalid_water_liters' });
+      return;
+    }
+    if (!washMethod || !VALID_WASH_METHODS.has(washMethod)) {
+      res.status(400).json({ error: 'invalid_wash_method' });
+      return;
+    }
+
+    const log = logDishwashingWater({
+      canteen,
+      staffUid: caller.uid,
+      staffName: assignment?.staff_name || caller.name || caller.email || 'Canteen Staff',
+      traysWashed,
+      waterLiters,
+      washMethod,
+      notes,
+      logDate,
+    });
+
+    res.status(201).json({ ok: true, log });
+  }
+);
+
+wasteRouter.post(
+  '/staff/food-waste-logs',
+  requireWasteRoles('staff', 'admin'),
+  (req: WasteAuthedRequest, res: Response) => {
+    const caller = req.firebaseUser!;
+    const body = (req.body as Record<string, unknown>) ?? {};
+    const requestedCanteenId =
+      typeof body.canteenId === 'string' && SAFE_ID_RE.test(body.canteenId.trim())
+        ? body.canteenId.trim()
+        : '';
+
+    const assignment = getStaffCanteenAssignment(caller.uid);
+    const targetCanteenId =
+      req.callerRole === 'admin' && requestedCanteenId
+        ? requestedCanteenId
+        : assignment?.canteen_id || '';
+
+    if (!targetCanteenId) {
+      res.status(400).json({ error: 'canteen_not_assigned' });
+      return;
+    }
+
+    const canteen = getCanteenById(targetCanteenId);
+    if (!canteen) {
+      res.status(404).json({ error: 'canteen_not_found' });
+      return;
+    }
+
+    const source =
+      typeof body.source === 'string' ? (body.source.trim() as FoodWasteLogSource) : 'returned_trays';
+    const wasteType =
+      typeof body.wasteType === 'string' ? (body.wasteType.trim() as WasteCategory) : 'compostable';
+    const weightKg = Number(body.weightKg);
+    const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 300) : '';
+    const rawDate = typeof body.logDate === 'string' ? body.logDate.trim() : '';
+    const logDate = ISO_DATE_RE.test(rawDate) ? rawDate : getTodayIsoDate();
+
+    if (!VALID_FOOD_WASTE_SOURCES.has(source)) {
+      res.status(400).json({ error: 'invalid_waste_source' });
+      return;
+    }
+    if (!VALID_WASTE_TYPES.has(wasteType)) {
+      res.status(400).json({ error: 'invalid_waste_type' });
+      return;
+    }
+    if (!Number.isFinite(weightKg) || weightKg <= 0 || weightKg > 5000) {
+      res.status(400).json({ error: 'invalid_weight_kg' });
+      return;
+    }
+
+    const result = logDailyFoodWaste({
+      canteen,
+      staffUid: caller.uid,
+      staffName: assignment?.staff_name || caller.name || caller.email || 'Canteen Staff',
+      source,
+      wasteType,
+      weightKg,
+      notes,
+      logDate,
+    });
+
+    if (result.newlyMet) {
+      const title = `Waste Threshold Met at ${canteen.name}`;
+      const message = `${result.threshold.accumulated_kg} kg logged (limit ${result.threshold.threshold_kg} kg). Please publish a waste pickup request.`;
+      createWasteNotification({
+        recipientRole: 'admin',
+        recipientUid: '',
+        recipientEmail: resolveAdminAlertEmail(),
+        wasteRecordId: result.log.id,
+        eventType: 'threshold_met',
+        title,
+        message,
+        emailSent: false,
+      });
+      const boundStaff = listStaffByCanteen(canteen.id);
+      for (const s of boundStaff) {
+        createWasteNotification({
+          recipientRole: 'staff',
+          recipientUid: s.staff_uid,
+          recipientEmail: s.staff_email,
+          wasteRecordId: result.log.id,
+          eventType: 'threshold_met',
+          title,
+          message,
+          emailSent: false,
+        });
+      }
+    }
+
+    res.status(201).json({
+      ok: true,
+      log: result.log,
+      threshold: result.threshold,
+      newlyMet: result.newlyMet,
+    });
+  }
+);
+
+wasteRouter.patch(
+  '/threshold',
+  requireWasteRoles('staff', 'admin'),
+  (req: WasteAuthedRequest, res: Response) => {
+    const caller = req.firebaseUser!;
+    const body = (req.body as Record<string, unknown>) ?? {};
+    const requestedCanteenId =
+      typeof body.canteenId === 'string' && SAFE_ID_RE.test(body.canteenId.trim())
+        ? body.canteenId.trim()
+        : '';
+
+    const assignment = getStaffCanteenAssignment(caller.uid);
+    const targetCanteenId =
+      req.callerRole === 'admin' && requestedCanteenId
+        ? requestedCanteenId
+        : assignment?.canteen_id || '';
+
+    if (!targetCanteenId) {
+      res.status(400).json({ error: 'canteen_not_assigned' });
+      return;
+    }
+
+    const canteen = getCanteenById(targetCanteenId);
+    if (!canteen) {
+      res.status(404).json({ error: 'canteen_not_found' });
+      return;
+    }
+
+    const thresholdKg = Number(body.thresholdKg);
+    if (!Number.isFinite(thresholdKg) || thresholdKg < 1 || thresholdKg > 1000) {
+      res.status(400).json({ error: 'invalid_threshold_kg' });
+      return;
+    }
+
+    const updatedBy = caller.name || caller.email || (req.callerRole === 'admin' ? 'Admin' : 'Staff');
+    const threshold = updateCanteenThresholdKg(canteen, thresholdKg, updatedBy);
+    res.json({ ok: true, threshold });
+  }
+);
+
+wasteRouter.patch(
+  '/staff/records/:id',
+  requireWasteRoles('staff', 'admin'),
+  (req: WasteAuthedRequest, res: Response) => {
+    const id = req.params.id;
+    if (!SAFE_ID_RE.test(id)) {
+      res.status(400).json({ error: 'invalid_id' });
+      return;
+    }
+
+    const caller = req.firebaseUser!;
+    const assignment = getStaffCanteenAssignment(caller.uid);
+    if (!assignment) {
+      res.status(400).json({ error: 'canteen_not_assigned' });
+      return;
+    }
+
+    const existing = getWasteRecordById(id);
+    if (!existing) {
+      res.status(404).json({ error: 'record_not_found' });
+      return;
+    }
+    if (existing.canteen_id !== assignment.canteen_id) {
+      res.status(403).json({ error: 'canteen_scope_forbidden' });
+      return;
+    }
+
+    const canteen = getCanteenById(assignment.canteen_id);
+    if (!canteen || canteen.is_active !== 1) {
+      res.status(404).json({ error: 'canteen_not_found' });
+      return;
+    }
+
+    const body = (req.body as Record<string, unknown>) ?? {};
+    const wasteType =
+      typeof body.wasteType === 'string' ? (body.wasteType.trim() as WasteCategory) : null;
+    const unit = typeof body.unit === 'string' ? (body.unit.trim() as WasteUnit) : null;
+    const quantity = Number(body.quantity);
+    const description =
+      typeof body.description === 'string' ? body.description.trim().slice(0, 500) : '';
+    const collectionInstructions =
+      typeof body.collectionInstructions === 'string'
+        ? body.collectionInstructions.trim().slice(0, 500)
+        : '';
+    const pickupLocation =
+      typeof body.pickupLocation === 'string' ? body.pickupLocation.trim().slice(0, 140) : '';
+    const rawPickupDate = typeof body.pickupDate === 'string' ? body.pickupDate.trim() : '';
+    const pickupDate = ISO_DATE_RE.test(rawPickupDate) ? rawPickupDate : existing.pickup_date || getTodayIsoDate();
+    const rawTime = typeof body.scheduledTime === 'string' ? body.scheduledTime.trim() : '';
+    const scheduledTime = rawTime === '' ? '' : TIME_RE.test(rawTime) ? rawTime : existing.scheduled_time;
+    const rawPhoto = typeof body.photoPath === 'string' ? body.photoPath.trim() : '';
+    const photoPath = rawPhoto === '' ? '' : SAFE_WASTE_PHOTO_RE.test(rawPhoto) ? rawPhoto : null;
+
+    if (!wasteType || !VALID_WASTE_TYPES.has(wasteType)) {
+      res.status(400).json({ error: 'invalid_waste_type' });
+      return;
+    }
+    if (!unit || !VALID_UNITS.has(unit)) {
+      res.status(400).json({ error: 'invalid_unit' });
+      return;
+    }
+    if (!Number.isFinite(quantity) || quantity <= 0 || quantity > 10000) {
+      res.status(400).json({ error: 'invalid_quantity' });
+      return;
+    }
+    if (pickupLocation.length < 2) {
+      res.status(400).json({ error: 'invalid_pickup_location' });
+      return;
+    }
+    if (photoPath === null) {
+      res.status(400).json({ error: 'invalid_photo_path' });
+      return;
+    }
+
+    const result = updateAvailableWasteRequest(id, {
+      canteen,
+      wasteType,
+      quantity,
+      unit,
+      pickupLocation,
+      pickupDate,
+      scheduledTime,
+      description,
+      collectionInstructions,
+      staffPhotoPath: photoPath,
+    });
+
+    if (!result.ok) {
+      res.status(result.reason === 'not_found' ? 404 : 409).json({
+        error: result.reason === 'not_found' ? 'record_not_found' : 'cannot_edit_non_available',
+      });
+      return;
+    }
+
+    res.json({ ok: true, record: result.record });
+  }
+);
+
+wasteRouter.post(
+  '/staff/records/:id/cancel',
+  requireWasteRoles('staff', 'admin'),
+  (req: WasteAuthedRequest, res: Response) => {
+    const id = req.params.id;
+    if (!SAFE_ID_RE.test(id)) {
+      res.status(400).json({ error: 'invalid_id' });
+      return;
+    }
+
+    const caller = req.firebaseUser!;
+    const assignment = getStaffCanteenAssignment(caller.uid);
+    if (!assignment) {
+      res.status(400).json({ error: 'canteen_not_assigned' });
+      return;
+    }
+
+    const existing = getWasteRecordById(id);
+    if (!existing) {
+      res.status(404).json({ error: 'record_not_found' });
+      return;
+    }
+    if (existing.canteen_id !== assignment.canteen_id) {
+      res.status(403).json({ error: 'canteen_scope_forbidden' });
+      return;
+    }
+
+    const body = (req.body as Record<string, unknown>) ?? {};
+    const cancelledBy =
+      typeof body.cancelledBy === 'string' && body.cancelledBy.trim().length > 0
+        ? body.cancelledBy.trim().slice(0, 80)
+        : assignment.staff_name || caller.name || 'Canteen Staff';
+
+    const result = cancelAvailableWasteRequest(id, cancelledBy);
+    if (!result.ok) {
+      res.status(result.reason === 'not_found' ? 404 : 409).json({
+        error: result.reason === 'not_found' ? 'record_not_found' : 'cannot_cancel_non_available',
+      });
+      return;
+    }
+
+    res.json({ ok: true, record: result.record });
+  }
 );
 
 // --- Waste Collector Routes (Open Available Requests + Own Accepted & Completed Requests) ---
@@ -631,7 +1166,8 @@ wasteRouter.post(
       return;
     }
 
-    const finalPhone = isEditMode ? incomingPhone : incomingPhone || existing?.phone || '';
+    const rawPhone = isEditMode ? incomingPhone : incomingPhone || existing?.phone || '';
+    const finalPhone = rawPhone ? normalizePhoneE164(rawPhone) || rawPhone : '';
     const finalZone = isEditMode ? incomingZone : incomingZone || existing?.zone || '';
 
     // Respect admin deactivation if the collector already exists; new self-signups start active.
@@ -774,7 +1310,11 @@ async function handleCollectorStatusUpdate(req: WasteAuthedRequest, res: Respons
 
   const body = (req.body as Record<string, unknown>) ?? {};
   const nextStatus =
-    body.status === 'accepted' || body.status === 'on_the_way' || body.status === 'collected'
+    body.status === 'accepted' ||
+    body.status === 'on_the_way' ||
+    body.status === 'collected' ||
+    body.status === 'composting' ||
+    body.status === 'delivered_to_garden'
       ? body.status
       : null;
   if (!nextStatus) {
@@ -782,8 +1322,17 @@ async function handleCollectorStatusUpdate(req: WasteAuthedRequest, res: Respons
     return;
   }
 
-  // Enforce clean forward workflow (allow accepted -> on_the_way/collected, on_the_way -> collected)
-  if (existing.status === 'collected' && nextStatus !== 'collected') {
+  // Enforce clean forward composting lifecycle
+  if (
+    (existing.status === 'collected' &&
+      nextStatus !== 'collected' &&
+      nextStatus !== 'composting' &&
+      nextStatus !== 'delivered_to_garden') ||
+    (existing.status === 'composting' &&
+      nextStatus !== 'composting' &&
+      nextStatus !== 'delivered_to_garden') ||
+    (existing.status === 'delivered_to_garden' && nextStatus !== 'delivered_to_garden')
+  ) {
     res.status(409).json({ error: 'invalid_status_transition' });
     return;
   }
@@ -800,8 +1349,6 @@ async function handleCollectorStatusUpdate(req: WasteAuthedRequest, res: Respons
       return;
     }
     collectedQuantity = parsed;
-  } else if (nextStatus === 'collected') {
-    collectedQuantity = existing.quantity;
   }
 
   const remarks =
@@ -810,6 +1357,8 @@ async function handleCollectorStatusUpdate(req: WasteAuthedRequest, res: Respons
   const completionPhotoPath = SAFE_WASTE_PHOTO_RE.test(rawPhoto)
     ? rawPhoto
     : existing.completion_photo_path;
+  const gardenLocation =
+    typeof body.gardenLocation === 'string' ? body.gardenLocation.trim().slice(0, 140) : '';
 
   const updated = updateCollectorTaskStatus({
     recordId: id,
@@ -818,6 +1367,7 @@ async function handleCollectorStatusUpdate(req: WasteAuthedRequest, res: Respons
     collectedQuantity,
     remarks,
     completionPhotoPath,
+    gardenLocation,
   });
 
   if (!updated) {
@@ -825,36 +1375,68 @@ async function handleCollectorStatusUpdate(req: WasteAuthedRequest, res: Respons
     return;
   }
 
-  // When marked collected, notify Admin (in-app + email) so Admin can review proof and mark Completed
-  if (nextStatus === 'collected' && existing.status !== 'collected') {
+  // Notify Admin & Canteen Staff on key collection, composting, and garden delivery transitions
+  if (
+    (nextStatus === 'collected' && existing.status !== 'collected') ||
+    (nextStatus === 'composting' && existing.status !== 'composting') ||
+    (nextStatus === 'delivered_to_garden' && existing.status !== 'delivered_to_garden')
+  ) {
     const qtyLabel = `${updated.collected_quantity ?? updated.quantity} ${updated.unit}`;
     const typeLabel = formatWasteTypeLabel(updated.waste_type);
     const adminEmail = resolveAdminAlertEmail();
-    const adminTitle = `Waste Collected — Ready for Completion (${updated.request_code})`;
-    const adminMsg = `${updated.collector_name || 'Waste Collector'} collected ${qtyLabel} of ${typeLabel} from ${updated.canteen_name}. Review proof photo and mark as Completed.`;
 
-    const emailRes = await sendWasteNotificationEmail({
-      to: adminEmail,
-      recipientName: 'MEALO Admin',
-      title: adminTitle,
-      message: adminMsg,
-      requestCode: updated.request_code,
-      canteenName: updated.canteen_name,
-      wasteType: typeLabel,
-      quantityLabel: qtyLabel,
-      pickupLocation: updated.pickup_location,
-      scheduleLabel: formatScheduleLabel(updated),
-      portalPath: '/admin',
-    }).catch(() => ({ sent: false }));
+    const eventMap: Record<
+      'collected' | 'composting' | 'delivered_to_garden',
+      { eventType: 'request_collected' | 'request_composting' | 'request_garden_delivered'; title: string; message: string }
+    > = {
+      collected: {
+        eventType: 'request_collected',
+        title: `Wet Waste Collected (${updated.request_code})`,
+        message: `${updated.collector_name || 'Eco Collector'} collected ${typeLabel} (${qtyLabel} est.) from ${updated.canteen_name}. Admin or Staff can log weight/details while composting proceeds.`,
+      },
+      composting: {
+        eventType: 'request_composting',
+        title: `Waste Processing into Compost (${updated.request_code})`,
+        message: `${updated.collector_name || 'Eco Collector'} started processing ${qtyLabel} of ${typeLabel} from ${updated.canteen_name} into organic compost.`,
+      },
+      delivered_to_garden: {
+        eventType: 'request_garden_delivered',
+        title: `Compost Delivered to Campus Garden (${updated.request_code})`,
+        message: `${updated.collector_name || 'Eco Collector'} delivered compost from ${updated.canteen_name} (${updated.request_code}) to ${updated.garden_location || 'Campus Organic Garden'}.`,
+      },
+    };
+
+    const meta = eventMap[nextStatus];
+    const [emailRes] = await Promise.all([
+      sendWasteNotificationEmail({
+        to: adminEmail,
+        recipientName: 'MEALO Admin',
+        title: meta.title,
+        message: meta.message,
+        requestCode: updated.request_code,
+        canteenName: updated.canteen_name,
+        wasteType: typeLabel,
+        quantityLabel: qtyLabel,
+        pickupLocation: updated.pickup_location,
+        scheduleLabel: formatScheduleLabel(updated),
+        portalPath: '/admin',
+      }).catch(() => ({ sent: false })),
+      notifyCanteenStaffForRecord({
+        record: updated,
+        eventType: meta.eventType,
+        title: meta.title,
+        message: meta.message,
+      }),
+    ]);
 
     createWasteNotification({
       recipientRole: 'admin',
       recipientUid: '',
       recipientEmail: adminEmail,
       wasteRecordId: updated.id,
-      eventType: 'request_collected',
-      title: adminTitle,
-      message: adminMsg,
+      eventType: meta.eventType,
+      title: meta.title,
+      message: meta.message,
       emailSent: emailRes.sent,
     });
   }
@@ -1006,11 +1588,153 @@ wasteRouter.post(
       staffPhotoPath: photoPath,
     });
 
-    // Notify ALL active registered Waste Collectors immediately
-    await notifyAllActiveCollectorsOfPublishedRequest(record);
+    const linkedLogsCount =
+      body.linkUnrequestedLogs === true
+        ? linkUnrequestedFoodWasteLogsToRequest(canteen.id, record.id)
+        : 0;
 
-    res.status(201).json({ ok: true, record });
+    // Notify ALL active registered Waste Collectors immediately (in-app, email & phone SMS)
+    const phoneDispatch = await notifyAllActiveCollectorsOfPublishedRequest(record);
+
+    res.status(201).json({
+      ok: true,
+      record,
+      phoneDispatch,
+      linkedLogsCount,
+      threshold: getCanteenThresholdSummary(canteen),
+    });
   })
+);
+
+// --- Step 8: Admin Sustainability Overview & Water/Waste Recording ---
+
+wasteRouter.get(
+  '/admin/sustainability',
+  requireWasteRoles('admin'),
+  (_req: WasteAuthedRequest, res: Response) => {
+    const waterLogs = listDishwashingWaterLogs(undefined, 100);
+    const foodWasteLogs = listDailyFoodWasteLogs(undefined, 100);
+    const trayReturns = listRecentTrayReturns(undefined, 60);
+    const thresholds = listAllCanteenThresholds();
+    res.json({
+      waterLogs,
+      foodWasteLogs,
+      trayReturns,
+      thresholds,
+    });
+  }
+);
+
+wasteRouter.post(
+  '/admin/water-logs',
+  requireWasteRoles('admin'),
+  (req: WasteAuthedRequest, res: Response) => {
+    const caller = req.firebaseUser!;
+    const body = (req.body as Record<string, unknown>) ?? {};
+    const canteenId = typeof body.canteenId === 'string' ? body.canteenId.trim() : '';
+    if (!SAFE_ID_RE.test(canteenId)) {
+      res.status(400).json({ error: 'invalid_canteen_id' });
+      return;
+    }
+    const canteen = getCanteenById(canteenId);
+    if (!canteen) {
+      res.status(404).json({ error: 'canteen_not_found' });
+      return;
+    }
+
+    const traysWashed = Number(body.traysWashed ?? 0);
+    const waterLiters = Number(body.waterLiters);
+    const washMethod =
+      typeof body.washMethod === 'string' ? (body.washMethod.trim() as WaterWashMethod) : null;
+    const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 300) : '';
+    const rawDate = typeof body.logDate === 'string' ? body.logDate.trim() : '';
+    const logDate = ISO_DATE_RE.test(rawDate) ? rawDate : getTodayIsoDate();
+
+    if (!Number.isFinite(traysWashed) || traysWashed < 0 || traysWashed > 10000) {
+      res.status(400).json({ error: 'invalid_trays_washed' });
+      return;
+    }
+    if (!Number.isFinite(waterLiters) || waterLiters <= 0 || waterLiters > 50000) {
+      res.status(400).json({ error: 'invalid_water_liters' });
+      return;
+    }
+    if (!washMethod || !VALID_WASH_METHODS.has(washMethod)) {
+      res.status(400).json({ error: 'invalid_wash_method' });
+      return;
+    }
+
+    const log = logDishwashingWater({
+      canteen,
+      staffUid: caller.uid,
+      staffName: `${caller.name || caller.email || 'Admin'} (Admin)`,
+      traysWashed,
+      waterLiters,
+      washMethod,
+      notes,
+      logDate,
+    });
+
+    res.status(201).json({ ok: true, log });
+  }
+);
+
+wasteRouter.post(
+  '/admin/food-waste-logs',
+  requireWasteRoles('admin'),
+  (req: WasteAuthedRequest, res: Response) => {
+    const caller = req.firebaseUser!;
+    const body = (req.body as Record<string, unknown>) ?? {};
+    const canteenId = typeof body.canteenId === 'string' ? body.canteenId.trim() : '';
+    if (!SAFE_ID_RE.test(canteenId)) {
+      res.status(400).json({ error: 'invalid_canteen_id' });
+      return;
+    }
+    const canteen = getCanteenById(canteenId);
+    if (!canteen) {
+      res.status(404).json({ error: 'canteen_not_found' });
+      return;
+    }
+
+    const source =
+      typeof body.source === 'string' ? (body.source.trim() as FoodWasteLogSource) : 'kitchen_prep';
+    const wasteType =
+      typeof body.wasteType === 'string' ? (body.wasteType.trim() as WasteCategory) : 'compostable';
+    const weightKg = Number(body.weightKg);
+    const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 300) : '';
+    const rawDate = typeof body.logDate === 'string' ? body.logDate.trim() : '';
+    const logDate = ISO_DATE_RE.test(rawDate) ? rawDate : getTodayIsoDate();
+
+    if (!VALID_FOOD_WASTE_SOURCES.has(source)) {
+      res.status(400).json({ error: 'invalid_waste_source' });
+      return;
+    }
+    if (!VALID_WASTE_TYPES.has(wasteType)) {
+      res.status(400).json({ error: 'invalid_waste_type' });
+      return;
+    }
+    if (!Number.isFinite(weightKg) || weightKg <= 0 || weightKg > 5000) {
+      res.status(400).json({ error: 'invalid_weight_kg' });
+      return;
+    }
+
+    const result = logDailyFoodWaste({
+      canteen,
+      staffUid: caller.uid,
+      staffName: `${caller.name || caller.email || 'Admin'} (Admin)`,
+      source,
+      wasteType,
+      weightKg,
+      notes,
+      logDate,
+    });
+
+    res.status(201).json({
+      ok: true,
+      log: result.log,
+      threshold: result.threshold,
+      newlyMet: result.newlyMet,
+    });
+  }
 );
 
 // Edit an Available (unaccepted) Waste Request
@@ -1160,7 +1884,18 @@ async function handleAdminCompleteRecord(req: WasteAuthedRequest, res: Response)
     res.status(404).json({ error: 'record_not_found' });
     return;
   }
-  if (existing.status !== 'collected') {
+  if (req.callerRole === 'staff') {
+    const assignment = getStaffCanteenAssignment(req.firebaseUser!.uid);
+    if (!assignment || assignment.canteen_id !== existing.canteen_id) {
+      res.status(403).json({ error: 'canteen_scope_forbidden' });
+      return;
+    }
+  }
+  if (
+    existing.status !== 'collected' &&
+    existing.status !== 'composting' &&
+    existing.status !== 'delivered_to_garden'
+  ) {
     res.status(409).json({ error: 'must_be_collected_first' });
     return;
   }
@@ -1192,15 +1927,126 @@ async function handleAdminCompleteRecord(req: WasteAuthedRequest, res: Response)
   res.json({ ok: true, record: updated });
 }
 
+async function handleWasteCollectionEntry(req: WasteAuthedRequest, res: Response): Promise<void> {
+  const id = req.params.id;
+  if (!SAFE_ID_RE.test(id)) {
+    res.status(400).json({ error: 'invalid_id' });
+    return;
+  }
+
+  const existing = getWasteRecordById(id);
+  if (!existing) {
+    res.status(404).json({ error: 'record_not_found' });
+    return;
+  }
+  if (existing.status === 'cancelled') {
+    res.status(409).json({ error: 'request_cancelled' });
+    return;
+  }
+
+  const caller = req.firebaseUser!;
+  if (req.callerRole === 'staff') {
+    const assignment = getStaffCanteenAssignment(caller.uid);
+    if (!assignment || assignment.canteen_id !== existing.canteen_id) {
+      res.status(403).json({ error: 'canteen_scope_forbidden' });
+      return;
+    }
+  }
+
+  const body = (req.body as Record<string, unknown>) ?? {};
+  const collectedQuantity = Number(body.collectedQuantity);
+  if (!Number.isFinite(collectedQuantity) || collectedQuantity <= 0 || collectedQuantity > 10000) {
+    res.status(400).json({ error: 'invalid_collected_quantity' });
+    return;
+  }
+
+  const remarks =
+    typeof body.remarks === 'string' ? body.remarks.trim().slice(0, 500) : existing.collector_remarks;
+  const rawPhoto = typeof body.completionPhotoPath === 'string' ? body.completionPhotoPath.trim() : '';
+  const completionPhotoPath = SAFE_WASTE_PHOTO_RE.test(rawPhoto)
+    ? rawPhoto
+    : existing.completion_photo_path;
+  const markCompleted = body.markCompleted !== false;
+  const verifierName =
+    typeof body.verifiedBy === 'string' && body.verifiedBy.trim().length > 0
+      ? body.verifiedBy.trim().slice(0, 80)
+      : caller.name || caller.email || (req.callerRole === 'admin' ? 'Admin' : 'Canteen Staff');
+
+  const result = recordWasteCollectionEntry({
+    recordId: id,
+    collectedQuantity,
+    remarks,
+    completionPhotoPath,
+    markCompleted,
+    verifiedBy: verifierName,
+  });
+
+  if (!result.ok) {
+    res.status(result.reason === 'not_found' ? 404 : 409).json({ error: result.reason });
+    return;
+  }
+
+  const updated = result.record;
+  if (updated.status === 'completed' && existing.status !== 'completed') {
+    const qtyLabel = `${updated.collected_quantity ?? updated.quantity} ${updated.unit}`;
+    const typeLabel = formatWasteTypeLabel(updated.waste_type);
+    const title = `Waste Collection Completed (${updated.request_code})`;
+    const message = `${verifierName} entered ${qtyLabel} of ${typeLabel} for ${updated.canteen_name} and marked the collection Completed.`;
+
+    await notifyCanteenStaffForRecord({
+      record: updated,
+      eventType: 'request_completed',
+      title,
+      message,
+    });
+
+    if (req.callerRole === 'staff') {
+      const adminEmail = resolveAdminAlertEmail();
+      const emailRes = await sendWasteNotificationEmail({
+        to: adminEmail,
+        recipientName: 'MEALO Admin',
+        title,
+        message,
+        requestCode: updated.request_code,
+        canteenName: updated.canteen_name,
+        wasteType: typeLabel,
+        quantityLabel: qtyLabel,
+        pickupLocation: updated.pickup_location,
+        scheduleLabel: formatScheduleLabel(updated),
+        portalPath: '/admin',
+      }).catch(() => ({ sent: false }));
+
+      createWasteNotification({
+        recipientRole: 'admin',
+        recipientUid: '',
+        recipientEmail: adminEmail,
+        wasteRecordId: updated.id,
+        eventType: 'request_completed',
+        title,
+        message,
+        emailSent: emailRes.sent,
+      });
+    }
+  }
+
+  res.json({ ok: true, record: updated });
+}
+
+wasteRouter.post(
+  '/records/:id/entry',
+  requireWasteRoles('admin', 'staff'),
+  asyncHandler<WasteAuthedRequest>(handleWasteCollectionEntry)
+);
+
 wasteRouter.post(
   '/admin/records/:id/complete',
-  requireWasteRoles('admin'),
+  requireWasteRoles('admin', 'staff'),
   asyncHandler<WasteAuthedRequest>(handleAdminCompleteRecord)
 );
 
 wasteRouter.post(
   '/admin/records/:id/verify',
-  requireWasteRoles('admin'),
+  requireWasteRoles('admin', 'staff'),
   asyncHandler<WasteAuthedRequest>(handleAdminCompleteRecord)
 );
 
@@ -1236,7 +2082,8 @@ wasteRouter.post(
     const userId = typeof body.userId === 'string' ? body.userId.trim() : '';
     const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : '';
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 254) : '';
-    const phone = typeof body.phone === 'string' ? body.phone.trim().slice(0, 24) : '';
+    const rawPhone = typeof body.phone === 'string' ? body.phone.trim().slice(0, 24) : '';
+    const phone = rawPhone ? normalizePhoneE164(rawPhone) || rawPhone : '';
     const zone = typeof body.zone === 'string' ? body.zone.trim().slice(0, 80) : '';
     const isActive = body.isActive !== false;
 

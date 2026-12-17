@@ -5,8 +5,10 @@ import express from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { startEventOutboxSweeper } from './server/engine/eventBus.ts';
 import { adminRouter } from './server/routes/adminRoutes.ts';
 import { notificationRouter } from './server/routes/notificationRoutes.ts';
+import { orderEngineRouter } from './server/routes/orderEngineRoutes.ts';
 import { paymentRouter } from './server/routes/paymentRoutes.ts';
 import { pendingOrdersRouter } from './server/routes/pendingOrdersRoutes.ts';
 import { wasteRouter } from './server/routes/wasteRoutes.ts';
@@ -53,6 +55,7 @@ async function startServer(): Promise<void> {
 
   app.use('/api/admin', adminRouter);
   app.use('/api/notifications', notificationRouter);
+  app.use('/api/orders', orderEngineRouter);
   app.use('/api/payments', paymentRouter);
   app.use('/api/pending-orders', pendingOrdersRouter);
   app.use('/api/waste', wasteRouter);
@@ -116,6 +119,8 @@ async function startServer(): Promise<void> {
   };
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);
+
+  startEventOutboxSweeper();
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`MEALO server running at http://localhost:${PORT}`);

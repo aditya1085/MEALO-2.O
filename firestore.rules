@@ -52,7 +52,9 @@ service cloud.firestore {
     }
 
     function isStaff() {
-      return hasUserRole('staff');
+      return hasUserRole('staff')
+        && ('staff_verified' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.staff_verified == true;
     }
 
     function isWasteCollector() {
@@ -63,7 +65,9 @@ service cloud.firestore {
     function hasOnlyAllowedUserKeys(data) {
       return data.keys().hasOnly([
           'uid', 'name', 'campus_id', 'whatsapp_number', 'email', 'role',
-          'preferred_language', 'email_verified', 'createdAt', 'updatedAt'
+          'preferred_language', 'email_verified',
+          'staff_verified', 'verification_status', 'verified_by', 'verified_at',
+          'createdAt', 'updatedAt'
         ]);
     }
 
@@ -84,6 +88,10 @@ service cloud.firestore {
         && data.role in ['student', 'staff', 'admin', 'waste_collector']
         && data.preferred_language in ['en', 'hi']
         && data.email_verified is bool
+        && (!('staff_verified' in data) || data.staff_verified is bool)
+        && (!('verification_status' in data) || data.verification_status in ['pending', 'verified', 'rejected'])
+        && (!('verified_by' in data) || (data.verified_by is string && data.verified_by.size() <= 254))
+        && (!('verified_at' in data) || data.verified_at == null || data.verified_at is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -314,7 +322,17 @@ service cloud.firestore {
         && incoming().email_verified == true
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (incoming().role in ['student', 'waste_collector'] || (incoming().role == 'admin' && isBootstrapAdmin()));
+        && (
+          (incoming().role in ['student', 'waste_collector']
+            && (!('staff_verified' in incoming()) || incoming().staff_verified == false))
+          || (incoming().role == 'staff'
+            && incoming().campus_id.size() >= 4
+            && ('staff_verified' in incoming()) && incoming().staff_verified == false
+            && ('verification_status' in incoming()) && incoming().verification_status == 'pending'
+            && (!('verified_by' in incoming()) || incoming().verified_by == '')
+            && (!('verified_at' in incoming()) || incoming().verified_at == null))
+          || (incoming().role == 'admin' && isBootstrapAdmin())
+        );
       allow update: if isVerified()
         && isValidId(userId)
         && isValidUser(incoming())
@@ -326,11 +344,14 @@ service cloud.firestore {
           (isOwner(userId)
             && incoming().role == existing().role
             && incoming().email_verified == existing().email_verified
+            && (existing().role != 'staff' || incoming().campus_id == existing().campus_id)
             && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'campus_id', 'whatsapp_number', 'preferred_language', 'updatedAt']))
           || (isAdmin()
             && request.auth.uid != userId
             && incoming().email_verified == existing().email_verified
-            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'role', 'staff_verified', 'verification_status', 'verified_by', 'verified_at', 'updatedAt'
+            ]))
           || (isAdmin()
             && request.auth.uid == userId
             && incoming().role == existing().role
@@ -410,16 +431,16 @@ service cloud.firestore {
                 && ('payment_ref' in incoming())
                 && incoming().payment_ref.size() >= 4)
             ))
-          // Staff or Admin committing a student's confirmed paid online order from counter
-          || ((isStaff() || isAdmin())
+          // Verified Staff committing a student's confirmed paid online order from counter
+          || (isStaff()
             && incoming().order_type == 'online'
             && incoming().status == 'received'
             && ('payment_status' in incoming())
             && incoming().payment_status == 'paid'
             && ('payment_ref' in incoming())
             && incoming().payment_ref.size() >= 4)
-          // Walk-in counter order created by Staff or Admin: either paid received or pending payment.
-          || ((isStaff() || isAdmin())
+          // Walk-in counter order created by Verified Staff: either paid received or pending payment.
+          || (isStaff()
             && incoming().order_type == 'walk_in'
             && incoming().user_id == 'walk_in'
             && (
@@ -445,15 +466,10 @@ service cloud.firestore {
         && incoming().items_summary == existing().items_summary
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (isAdmin() || !isWasteCollector())
+        && !isWasteCollector()
         && (
-          // Action: Admin override on payment/status fields
-          (isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'payment_status', 'payment_method', 'payment_ref', 'updatedAt'
-            ]))
           // Action: Student cancels own pending_payment or received order
-          || (existing().user_id == request.auth.uid
+          (existing().user_id == request.auth.uid
             && existing().status in ['pending_payment', 'received']
             && incoming().status == 'cancelled'
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
@@ -469,7 +485,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'payment_status', 'payment_method', 'payment_ref', 'updatedAt'
             ]))
-          // Action: Staff confirms payment received for a pending_payment order
+          // Action: Verified Staff confirms payment received for a pending_payment order
           || (isStaff()
             && existing().status == 'pending_payment'
             && ('payment_method' in incoming())
@@ -481,7 +497,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'payment_status', 'payment_method', 'payment_ref', 'updatedAt'
             ]))
-          // Action: Staff advances confirmed/paid orders forward or cancels active orders (cannot prepare unpaid orders)
+          // Action: Verified Staff advances confirmed/paid orders forward or cancels active orders (cannot prepare unpaid orders)
           || (isStaff()
             && existing().status != 'collected'
             && existing().status != 'cancelled'
@@ -525,7 +541,6 @@ service cloud.firestore {
           && (
             getAfter(/databases/$(database)/documents/orders/$(orderId)).data.user_id == request.auth.uid
             || isStaff()
-            || isAdmin()
           );
         allow update, delete: if false;
       }
@@ -597,7 +612,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'staff_reply', 'replied_by', 'updatedAt'
             ]))
-          // Action: Staff updates non-resolved ticket status or posts reply
+          // Action: Verified Staff updates non-resolved ticket status or posts reply
           || (isStaff()
             && existing().status != 'resolved'
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -651,7 +666,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'is_published', 'staff_reply', 'replied_by', 'updatedAt'
             ]))
-          // Action: Staff posts official canteen reply on a published review
+          // Action: Verified Staff posts official canteen reply on a published review
           || (isStaff()
             && existing().is_published == true
             && incoming().diff(existing()).affectedKeys().hasOnly([

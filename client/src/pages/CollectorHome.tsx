@@ -5,19 +5,21 @@ import {
   Bell,
   Building2,
   CalendarClock,
-  Camera,
   CheckCircle2,
   ClipboardCheck,
   Clock,
   FileText,
   Image as ImageIcon,
   Inbox,
+  Leaf,
   MapPin,
+  Phone,
+  Recycle,
   RefreshCw,
   Truck,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { AppShell, type NavItem } from '../components/AppShell';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -35,7 +37,6 @@ import {
   markAllWasteNotificationsAsRead,
   registerCollectorSelfProfile,
   updateCollectorWasteRequestStatus,
-  uploadWastePhoto,
 } from '../lib/wasteClient';
 
 interface CollectorHomeProps {
@@ -54,6 +55,10 @@ function getStatusBadgeStyle(status: WasteRequestStatus): string {
       return 'bg-[#E6F4FA] text-[#155E75] border-[#0E7490]/25';
     case 'collected':
       return 'bg-[#DCF0E6] text-[#1B6B4A] border-[#1B6B4A]/30';
+    case 'composting':
+      return 'bg-[#E7F5EC] text-[#14583B] border-[#1B6B4A]/40';
+    case 'delivered_to_garden':
+      return 'bg-[#D2EFE0] text-[#0F5132] border-[#1B6B4A]/45';
     case 'completed':
       return 'bg-[#1B6B4A] text-white border-[#1B6B4A]';
     case 'cancelled':
@@ -88,13 +93,9 @@ export function CollectorHome({ onLogout }: CollectorHomeProps) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [gardenLocationByTaskId, setGardenLocationByTaskId] = useState<Record<string, string>>({});
 
-  // Per-request collection completion draft inputs
-  const [completingTaskId, setCompletingTaskId] = useState<string | null>(null);
-  const [collectedQtyDraft, setCollectedQtyDraft] = useState('');
-  const [remarksDraft, setRemarksDraft] = useState('');
-  const [proofPhotoPath, setProofPhotoPath] = useState('');
-  const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  // Lightbox preview for Admin-uploaded location/waste photo
   const [previewPhoto, setPreviewPhoto] = useState<string | null>(null);
 
   // Collector self-profile phone & zone editing
@@ -158,16 +159,14 @@ export function CollectorHome({ onLogout }: CollectorHomeProps) {
     const intervalId = window.setInterval(() => {
       if (
         document.visibilityState === 'visible' &&
-        !completingTaskId &&
         !isEditingProfile &&
-        !isUploadingPhoto &&
         !busyTaskId
       ) {
         void loadData(true);
       }
     }, 10000);
     return () => window.clearInterval(intervalId);
-  }, [loadData, completingTaskId, isEditingProfile, isUploadingPhoto, busyTaskId]);
+  }, [loadData, isEditingProfile, busyTaskId]);
 
   async function handleSaveCollectorProfile(e: FormEvent) {
     e.preventDefault();
@@ -218,6 +217,10 @@ export function CollectorHome({ onLogout }: CollectorHomeProps) {
         return t('wasteStatusOnTheWay');
       case 'collected':
         return t('wasteStatusCollected');
+      case 'composting':
+        return t('wasteStatusComposting');
+      case 'delivered_to_garden':
+        return t('wasteStatusDeliveredGarden');
       case 'completed':
         return t('wasteStatusCompleted');
       case 'cancelled':
@@ -276,45 +279,7 @@ export function CollectorHome({ onLogout }: CollectorHomeProps) {
     }
   }
 
-  function openCompleteForm(task: WasteManagementRecord) {
-    setCompletingTaskId(task.id);
-    setCollectedQtyDraft(String(task.collected_quantity ?? task.quantity));
-    setRemarksDraft(task.collector_remarks || '');
-    setProofPhotoPath(task.completion_photo_path || '');
-  }
-
-  async function handleUploadCompletionPhoto(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setIsUploadingPhoto(true);
-    setErrorMessage(null);
-    try {
-      const token = await getIdToken();
-      if (!token) throw new Error('missing_token');
-      const path = await uploadWastePhoto(token, file);
-      setProofPhotoPath(path);
-    } catch (err) {
-      const code = err instanceof Error ? err.message : '';
-      if (code === 'image_too_large') {
-        setErrorMessage(t('imageTooLargeError'));
-      } else if (code === 'invalid_image_type') {
-        setErrorMessage(t('imageTypeError'));
-      } else {
-        setErrorMessage(t('errorGeneric'));
-      }
-    } finally {
-      setIsUploadingPhoto(false);
-    }
-  }
-
-  async function handleCompleteSubmit(e: FormEvent, taskId: string) {
-    e.preventDefault();
-    const numericQty = Number(collectedQtyDraft);
-    if (!Number.isFinite(numericQty) || numericQty <= 0) {
-      setErrorMessage(t('errorGeneric'));
-      return;
-    }
-
+  async function handleMarkPickedUp(taskId: string) {
     setBusyTaskId(taskId);
     setErrorMessage(null);
     setNoticeMessage(null);
@@ -323,17 +288,58 @@ export function CollectorHome({ onLogout }: CollectorHomeProps) {
       if (!token) throw new Error('missing_token');
       const { request } = await updateCollectorWasteRequestStatus(token, taskId, {
         status: 'collected',
-        collectedQuantity: numericQty,
-        remarks: remarksDraft.trim(),
-        completionPhotoPath: proofPhotoPath,
       });
       setAcceptedRequests((prev) =>
         prev.map((entry) => (entry.id === request.id ? request : entry))
       );
-      setCompletingTaskId(null);
-      setProofPhotoPath('');
-      setNoticeMessage(t('collectorStatusUpdatedNotice'));
-      window.setTimeout(() => setNoticeMessage(null), 3500);
+      setNoticeMessage(t('collectorPickedUpNotice'));
+      window.setTimeout(() => setNoticeMessage(null), 4000);
+    } catch {
+      setErrorMessage(t('errorGeneric'));
+    } finally {
+      setBusyTaskId(null);
+    }
+  }
+
+  async function handleMarkComposting(taskId: string) {
+    setBusyTaskId(taskId);
+    setErrorMessage(null);
+    setNoticeMessage(null);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error('missing_token');
+      const { request } = await updateCollectorWasteRequestStatus(token, taskId, {
+        status: 'composting',
+      });
+      setAcceptedRequests((prev) =>
+        prev.map((entry) => (entry.id === request.id ? request : entry))
+      );
+      setNoticeMessage(t('collectorCompostingNotice'));
+      window.setTimeout(() => setNoticeMessage(null), 4000);
+    } catch {
+      setErrorMessage(t('errorGeneric'));
+    } finally {
+      setBusyTaskId(null);
+    }
+  }
+
+  async function handleDeliverToGarden(taskId: string) {
+    setBusyTaskId(taskId);
+    setErrorMessage(null);
+    setNoticeMessage(null);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error('missing_token');
+      const gardenLocation =
+        (gardenLocationByTaskId[taskId] || '').trim() || 'Campus Organic Garden';
+      const { request } = await updateCollectorWasteRequestStatus(token, taskId, {
+        status: 'delivered_to_garden',
+        gardenLocation,
+      });
+      setAcceptedRequests((prev) => prev.filter((entry) => entry.id !== request.id));
+      setCompletedRequests((prev) => [request, ...prev.filter((entry) => entry.id !== request.id)]);
+      setNoticeMessage(t('collectorGardenDeliveredNotice'));
+      window.setTimeout(() => setNoticeMessage(null), 4500);
     } catch {
       setErrorMessage(t('errorGeneric'));
     } finally {
@@ -476,6 +482,22 @@ export function CollectorHome({ onLogout }: CollectorHomeProps) {
           </div>
         )}
 
+        {collector && !collector.phone && !isEditingProfile && (
+          <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl border border-[#E5A11E]/50 bg-[#FFF9ED] text-sm text-[#9A630A]">
+            <div className="flex items-start gap-2.5">
+              <Phone className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
+              <span>{t('collectorAddPhonePrompt')}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsEditingProfile(true)}
+              className="min-h-[36px] px-4 py-1.5 rounded-full bg-[#17378C] hover:bg-[#10286B] text-white text-xs font-bold cursor-pointer"
+            >
+              {t('collectorAddPhoneBtn')}
+            </button>
+          </div>
+        )}
+
         {isEditingProfile && (
           <form
             onSubmit={(e) => void handleSaveCollectorProfile(e)}
@@ -598,7 +620,6 @@ export function CollectorHome({ onLogout }: CollectorHomeProps) {
           <div className="space-y-4">
             {displayedList.map((task) => {
               const isBusy = busyTaskId === task.id;
-              const isCompleting = completingTaskId === task.id;
               const unitLabel = task.unit === 'liters' ? t('wasteUnitLiters') : t('wasteUnitKg');
               return (
                 <article
@@ -717,9 +738,9 @@ export function CollectorHome({ onLogout }: CollectorHomeProps) {
                     </div>
                   )}
 
-                  {/* ACTION AREA BY STATUS */}
+                  {/* ACTION AREA BY STATUS (Simplified: 1-tap lifecycle including Composting & Campus Garden Delivery) */}
                   {task.status === 'available' ? (
-                    <div className="pt-1">
+                    <div className="pt-1 space-y-2">
                       <button
                         type="button"
                         disabled={isBusy || isCollectorInactive}
@@ -731,13 +752,15 @@ export function CollectorHome({ onLogout }: CollectorHomeProps) {
                           {isBusy ? t('collectorAcceptingBtn') : t('collectorAcceptRequestBtn')}
                         </span>
                       </button>
+                      <p className="text-[11px] text-[#5A6275]">{t('collectorEntryHandledByStaffNote')}</p>
                     </div>
-                  ) : task.status === 'collected' || task.status === 'completed' ? (
+                  ) : task.status === 'delivered_to_garden' || task.status === 'completed' ? (
                     <div className="bg-[#DCF0E6]/60 border border-[#1B6B4A]/20 rounded-2xl p-3.5 text-xs space-y-1.5">
-                      <p className="font-bold text-[#1B6B4A] tabular-nums">
-                        {t('collectorCollectedQtyLabel')}: {task.collected_quantity ?? task.quantity}{' '}
-                        {unitLabel}
-                      </p>
+                      {task.collected_quantity !== null && (
+                        <p className="font-bold text-[#1B6B4A] tabular-nums">
+                          {t('collectorCollectedQtyLabel')}: {task.collected_quantity} {unitLabel}
+                        </p>
+                      )}
                       {task.collected_at && (
                         <p className="text-[#5A6275] inline-flex items-center gap-1 tabular-nums">
                           <Clock className="w-3.5 h-3.5 text-[#1B6B4A]" aria-hidden="true" />
@@ -746,25 +769,102 @@ export function CollectorHome({ onLogout }: CollectorHomeProps) {
                           </span>
                         </p>
                       )}
+                      {task.composted_at && (
+                        <p className="text-[#14583B] font-semibold inline-flex items-center gap-1 tabular-nums ml-3">
+                          <Recycle className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {t('collectorCompostedAtLabel')}: {formatDateTime(task.composted_at)}
+                          </span>
+                        </p>
+                      )}
+                      {task.garden_delivered_at && (
+                        <p className="text-[#0F5132] font-bold inline-flex items-center gap-1 tabular-nums">
+                          <Leaf className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {t('collectorGardenDeliveredAtLabel')}:{' '}
+                            {task.garden_location || 'Campus Organic Garden'} ·{' '}
+                            {formatDateTime(task.garden_delivered_at)}
+                          </span>
+                        </p>
+                      )}
                       {task.collector_remarks && (
                         <p className="text-[#1B243B]">
                           <strong>{t('collectorRemarksLabel')}:</strong> {task.collector_remarks}
                         </p>
                       )}
-                      {task.status === 'collected' ? (
-                        <p className="text-[#9A630A] font-semibold pt-0.5">
-                          {t('collectorAwaitingAdminCompletion')}
-                        </p>
-                      ) : task.verified_by ? (
+                      {task.verified_by && (
                         <p className="text-[#1B6B4A] font-semibold pt-0.5">
                           {t('collectorCompletedByAdmin')}: {task.verified_by}
                           {task.verified_at ? ` · ${formatDateTime(task.verified_at)}` : ''}
                         </p>
-                      ) : null}
+                      )}
+                    </div>
+                  ) : task.status === 'collected' ? (
+                    <div className="space-y-3 pt-1">
+                      <div className="bg-[#DCF0E6]/60 border border-[#1B6B4A]/20 rounded-2xl p-3 text-xs space-y-1">
+                        {task.collected_at && (
+                          <p className="text-[#1B6B4A] font-semibold inline-flex items-center gap-1 tabular-nums">
+                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>
+                              {t('adminCollectedAtLabel')}: {formatDateTime(task.collected_at)}
+                            </span>
+                          </p>
+                        )}
+                        <p className="text-[#9A630A] font-semibold">{t('collectorAwaitingStaffEntry')}</p>
+                      </div>
+                      <div className="flex flex-wrap gap-2.5">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleMarkComposting(task.id)}
+                          className="min-h-[44px] px-5 py-2 rounded-full bg-[#1B6B4A] hover:bg-[#15563B] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Recycle className="w-4 h-4" aria-hidden="true" />
+                          <span>{t('collectorProcessCompostBtn')}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : task.status === 'composting' ? (
+                    <div className="space-y-3 pt-1">
+                      <div className="bg-[#E7F5EC] border border-[#1B6B4A]/30 rounded-2xl p-3 text-xs text-[#14583B] space-y-1">
+                        <p className="font-bold inline-flex items-center gap-1.5">
+                          <Recycle className="w-4 h-4" aria-hidden="true" />
+                          <span>{t('wasteStatusComposting')}</span>
+                        </p>
+                        {task.composted_at && (
+                          <p className="tabular-nums text-[11px]">
+                            {t('collectorCompostedAtLabel')}: {formatDateTime(task.composted_at)}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          maxLength={140}
+                          value={gardenLocationByTaskId[task.id] ?? ''}
+                          onChange={(e) =>
+                            setGardenLocationByTaskId((prev) => ({
+                              ...prev,
+                              [task.id]: e.target.value,
+                            }))
+                          }
+                          placeholder={t('collectorGardenLocationPlaceholder')}
+                          className="flex-1 min-h-[42px] px-3 py-1.5 text-xs bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B]"
+                        />
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleDeliverToGarden(task.id)}
+                          className="min-h-[42px] px-5 py-2 rounded-full bg-[#1B6B4A] hover:bg-[#15563B] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                        >
+                          <Leaf className="w-4 h-4" aria-hidden="true" />
+                          <span>{t('collectorDeliverGardenBtn')}</span>
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     /* Accepted or On the Way */
-                    <div className="space-y-3 pt-1">
+                    <div className="space-y-2.5 pt-1">
                       <div className="flex flex-wrap gap-2.5">
                         {task.status === 'accepted' && (
                           <button
@@ -778,119 +878,17 @@ export function CollectorHome({ onLogout }: CollectorHomeProps) {
                           </button>
                         )}
 
-                        {!isCompleting && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => openCompleteForm(task)}
-                            className="min-h-[44px] px-5 py-2 rounded-full bg-[#1B6B4A] hover:bg-[#15563B] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <ClipboardCheck className="w-4 h-4" aria-hidden="true" />
-                            <span>{t('collectorMarkCollectedBtn')}</span>
-                          </button>
-                        )}
-                      </div>
-
-                      {isCompleting && (
-                        <form
-                          onSubmit={(e) => void handleCompleteSubmit(e, task.id)}
-                          className="bg-[#FAF7F0] border border-[#E4DDD0] rounded-2xl p-4 space-y-3"
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleMarkPickedUp(task.id)}
+                          className="min-h-[44px] px-5 py-2 rounded-full bg-[#1B6B4A] hover:bg-[#15563B] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                         >
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div className="space-y-1">
-                              <label
-                                htmlFor={`qty-${task.id}`}
-                                className="block text-xs font-semibold text-[#5A6275]"
-                              >
-                                {t('collectorCollectedQtyLabel')} ({unitLabel})
-                              </label>
-                              <input
-                                id={`qty-${task.id}`}
-                                type="number"
-                                step="0.1"
-                                min={0.1}
-                                max={10000}
-                                required
-                                value={collectedQtyDraft}
-                                onChange={(e) => setCollectedQtyDraft(e.target.value)}
-                                className="w-full min-h-[44px] px-3 py-2 text-sm bg-white border border-[#E4DDD0] rounded-xl text-[#1B243B] tabular-nums focus:outline-none focus:border-[#17378C]"
-                              />
-                            </div>
-
-                            <div className="space-y-1">
-                              <label
-                                htmlFor={`proof-${task.id}`}
-                                className="block text-xs font-semibold text-[#5A6275]"
-                              >
-                                {t('collectorProofPhotoLabel')}
-                              </label>
-                              <div className="flex items-center gap-2">
-                                <label
-                                  htmlFor={`proof-${task.id}`}
-                                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#E4DDD0] bg-white hover:bg-[#E9EFFB] text-xs font-semibold text-[#17378C] inline-flex items-center gap-1.5 cursor-pointer"
-                                >
-                                  <Camera className="w-4 h-4" aria-hidden="true" />
-                                  <span>
-                                    {isUploadingPhoto
-                                      ? t('wasteUploadingPhoto')
-                                      : t('wasteUploadPhotoBtn')}
-                                  </span>
-                                  <input
-                                    id={`proof-${task.id}`}
-                                    type="file"
-                                    accept="image/jpeg,image/png,image/webp"
-                                    onChange={(e) => void handleUploadCompletionPhoto(e)}
-                                    className="hidden"
-                                  />
-                                </label>
-                                {proofPhotoPath && (
-                                  <img
-                                    src={proofPhotoPath}
-                                    alt="Proof"
-                                    className="w-10 h-10 rounded-lg object-cover border border-[#E4DDD0]"
-                                  />
-                                )}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="space-y-1">
-                            <label
-                              htmlFor={`remarks-${task.id}`}
-                              className="block text-xs font-semibold text-[#5A6275]"
-                            >
-                              {t('collectorRemarksLabel')}
-                            </label>
-                            <textarea
-                              id={`remarks-${task.id}`}
-                              rows={2}
-                              maxLength={500}
-                              value={remarksDraft}
-                              onChange={(e) => setRemarksDraft(e.target.value)}
-                              placeholder={t('collectorRemarksPlaceholder')}
-                              className="w-full px-3 py-2 text-sm bg-white border border-[#E4DDD0] rounded-xl text-[#1B243B] focus:outline-none focus:border-[#17378C]"
-                            />
-                          </div>
-
-                          <div className="flex flex-wrap gap-2">
-                            <button
-                              type="submit"
-                              disabled={isBusy || isUploadingPhoto}
-                              className="min-h-[44px] px-5 py-2 rounded-full bg-[#1B6B4A] hover:bg-[#15563B] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-                              <span>{t('collectorMarkCollectedBtn')}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setCompletingTaskId(null)}
-                              className="min-h-[44px] px-4 py-2 rounded-full border border-[#E4DDD0] bg-white text-xs font-semibold text-[#5A6275] cursor-pointer"
-                            >
-                              {t('cancel')}
-                            </button>
-                          </div>
-                        </form>
-                      )}
+                          <ClipboardCheck className="w-4 h-4" aria-hidden="true" />
+                          <span>{t('collectorMarkPickedUpBtn')}</span>
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-[#5A6275]">{t('collectorEntryHandledByStaffNote')}</p>
                     </div>
                   )}
                 </article>

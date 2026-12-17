@@ -2,7 +2,13 @@
 
 import type {
   CanteenLocation,
+  CanteenThresholdSummary,
+  DailyFoodWasteLog,
+  DishwashingWaterLog,
+  FoodWasteLogSource,
   StaffCanteenAssignment,
+  TrayLeftoverLevel,
+  TrayReturnRecord,
   WasteAdminAnalytics,
   WasteCategory,
   WasteCollectorProfile,
@@ -10,6 +16,7 @@ import type {
   WasteNotificationItem,
   WasteRequestStatus,
   WasteUnit,
+  WaterWashMethod,
 } from './types';
 
 function authHeaders(idToken: string, isJson = true): HeadersInit {
@@ -108,12 +115,152 @@ export async function submitStaffWasteRequest(
     scheduledTime?: string;
     photoPath?: string;
     staffName?: string;
+    linkUnrequestedLogs?: boolean;
   }
-): Promise<{ record: WasteManagementRecord }> {
+): Promise<{
+  record: WasteManagementRecord;
+  phoneDispatch?: CollectorPhoneDispatchSummary;
+  linkedLogsCount?: number;
+  threshold?: CanteenThresholdSummary;
+}> {
   const res = await fetch('/api/waste/staff/records', {
     method: 'POST',
     headers: authHeaders(idToken),
     body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+// --- Step 4: Student Tray & Leftover Return ---
+
+export async function fetchStudentTrayReturns(idToken: string): Promise<{
+  returns: TrayReturnRecord[];
+}> {
+  const res = await fetch('/api/waste/student/tray-returns', {
+    headers: authHeaders(idToken, false),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function submitStudentTrayReturn(
+  idToken: string,
+  payload: {
+    orderId: string;
+    orderNumber: string;
+    leftoverLevel: TrayLeftoverLevel;
+    notes?: string;
+    canteenId?: string;
+  }
+): Promise<{ trayReturn: TrayReturnRecord }> {
+  const res = await fetch('/api/waste/student/tray-returns', {
+    method: 'POST',
+    headers: authHeaders(idToken),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+// --- Step 5 & 6: Staff Water Usage, Daily Food Waste & Threshold Check ---
+
+export async function fetchStaffSustainabilityOverview(idToken: string): Promise<{
+  assignment: StaffCanteenAssignment | null;
+  threshold: CanteenThresholdSummary | null;
+  waterLogs: DishwashingWaterLog[];
+  foodWasteLogs: DailyFoodWasteLog[];
+  trayReturns: TrayReturnRecord[];
+}> {
+  const res = await fetch('/api/waste/staff/sustainability', {
+    headers: authHeaders(idToken, false),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function submitDishwashingWaterLog(
+  idToken: string,
+  payload: {
+    traysWashed: number;
+    waterLiters: number;
+    washMethod: WaterWashMethod;
+    notes?: string;
+    logDate?: string;
+    canteenId?: string;
+  }
+): Promise<{ log: DishwashingWaterLog }> {
+  const res = await fetch('/api/waste/staff/water-logs', {
+    method: 'POST',
+    headers: authHeaders(idToken),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function submitDailyFoodWasteLog(
+  idToken: string,
+  payload: {
+    source: FoodWasteLogSource;
+    wasteType: WasteCategory;
+    weightKg: number;
+    notes?: string;
+    logDate?: string;
+    canteenId?: string;
+  }
+): Promise<{
+  log: DailyFoodWasteLog;
+  threshold: CanteenThresholdSummary;
+  newlyMet: boolean;
+}> {
+  const res = await fetch('/api/waste/staff/food-waste-logs', {
+    method: 'POST',
+    headers: authHeaders(idToken),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function updateWasteThresholdLimit(
+  idToken: string,
+  payload: { thresholdKg: number; canteenId?: string }
+): Promise<{ threshold: CanteenThresholdSummary }> {
+  const res = await fetch('/api/waste/threshold', {
+    method: 'PATCH',
+    headers: authHeaders(idToken),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function updateStaffWasteRequest(
+  idToken: string,
+  recordId: string,
+  payload: {
+    wasteType: WasteCategory;
+    quantity: number;
+    unit: WasteUnit;
+    pickupLocation: string;
+    pickupDate?: string;
+    scheduledTime?: string;
+    description?: string;
+    collectionInstructions?: string;
+    photoPath?: string;
+  }
+): Promise<{ record: WasteManagementRecord }> {
+  const res = await fetch(`/api/waste/staff/records/${encodeURIComponent(recordId)}`, {
+    method: 'PATCH',
+    headers: authHeaders(idToken),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function cancelStaffWasteRequest(
+  idToken: string,
+  recordId: string,
+  cancelledBy?: string
+): Promise<{ record: WasteManagementRecord }> {
+  const res = await fetch(`/api/waste/staff/records/${encodeURIComponent(recordId)}/cancel`, {
+    method: 'POST',
+    headers: authHeaders(idToken),
+    body: JSON.stringify({ cancelledBy }),
   });
   return parseJsonOrThrow(res);
 }
@@ -160,10 +307,11 @@ export async function updateCollectorWasteRequestStatus(
   idToken: string,
   requestId: string,
   payload: {
-    status: 'accepted' | 'on_the_way' | 'collected';
+    status: 'accepted' | 'on_the_way' | 'collected' | 'composting' | 'delivered_to_garden';
     collectedQuantity?: number;
     remarks?: string;
     completionPhotoPath?: string;
+    gardenLocation?: string;
   }
 ): Promise<{ request: WasteManagementRecord }> {
   const res = await fetch(`/api/waste/collector/requests/${encodeURIComponent(requestId)}/status`, {
@@ -220,6 +368,14 @@ export async function fetchAdminWasteRecords(
   return parseJsonOrThrow(res);
 }
 
+export interface CollectorPhoneDispatchSummary {
+  configured: boolean;
+  totalCollectors: number;
+  totalWithPhone: number;
+  sentCount: number;
+  failedCount: number;
+}
+
 export async function publishAdminWasteRequest(
   idToken: string,
   payload: {
@@ -234,9 +390,88 @@ export async function publishAdminWasteRequest(
     collectionInstructions?: string;
     photoPath?: string;
     adminName?: string;
+    linkUnrequestedLogs?: boolean;
+  }
+): Promise<{
+  record: WasteManagementRecord;
+  phoneDispatch?: CollectorPhoneDispatchSummary;
+  linkedLogsCount?: number;
+  threshold?: CanteenThresholdSummary;
+}> {
+  const res = await fetch('/api/waste/admin/records', {
+    method: 'POST',
+    headers: authHeaders(idToken),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function fetchAdminSustainabilityOverview(idToken: string): Promise<{
+  waterLogs: DishwashingWaterLog[];
+  foodWasteLogs: DailyFoodWasteLog[];
+  trayReturns: TrayReturnRecord[];
+  thresholds: CanteenThresholdSummary[];
+}> {
+  const res = await fetch('/api/waste/admin/sustainability', {
+    headers: authHeaders(idToken, false),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function submitAdminWaterLog(
+  idToken: string,
+  payload: {
+    canteenId: string;
+    traysWashed: number;
+    waterLiters: number;
+    washMethod: WaterWashMethod;
+    notes?: string;
+    logDate?: string;
+  }
+): Promise<{ log: DishwashingWaterLog }> {
+  const res = await fetch('/api/waste/admin/water-logs', {
+    method: 'POST',
+    headers: authHeaders(idToken),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function submitAdminFoodWasteLog(
+  idToken: string,
+  payload: {
+    canteenId: string;
+    source: FoodWasteLogSource;
+    wasteType: WasteCategory;
+    weightKg: number;
+    notes?: string;
+    logDate?: string;
+  }
+): Promise<{
+  log: DailyFoodWasteLog;
+  threshold: CanteenThresholdSummary;
+  newlyMet: boolean;
+}> {
+  const res = await fetch('/api/waste/admin/food-waste-logs', {
+    method: 'POST',
+    headers: authHeaders(idToken),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function submitWasteCollectionEntry(
+  idToken: string,
+  recordId: string,
+  payload: {
+    collectedQuantity: number;
+    remarks: string;
+    completionPhotoPath?: string;
+    markCompleted?: boolean;
+    verifiedBy?: string;
   }
 ): Promise<{ record: WasteManagementRecord }> {
-  const res = await fetch('/api/waste/admin/records', {
+  const res = await fetch(`/api/waste/records/${encodeURIComponent(recordId)}/entry`, {
     method: 'POST',
     headers: authHeaders(idToken),
     body: JSON.stringify(payload),

@@ -301,7 +301,7 @@ export function CollectorLoginPage({
   return (
     <div className="min-h-screen bg-[#FAF7F0] text-[#1B243B] flex flex-col">
       {/* Top Bar */}
-      <header className="w-full max-w-6xl mx-auto px-3 sm:px-6 py-3.5 sm:py-4 flex items-center justify-between gap-2 sm:gap-3">
+      <header className="h-14 bg-white/95 backdrop-blur-sm border-b border-[#E4DDD0] px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
         <div className="flex items-center gap-3 min-w-0">
           <span className="font-script text-2xl sm:text-3xl leading-none font-bold tracking-tight text-[#17378C] whitespace-nowrap shrink-0">
             {t('appName')}
@@ -312,13 +312,13 @@ export function CollectorLoginPage({
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0 min-w-0">
           <button
             type="button"
             onClick={onBackToMainLogin}
             aria-label={t('backToStudentLogin')}
             title={t('backToStudentLogin')}
-            className="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-full border border-[#E4DDD0] bg-white hover:bg-[#FAF7F0] text-xs font-semibold text-[#1B243B] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            className="min-h-[34px] sm:min-h-[38px] px-2 sm:px-3 py-1.5 rounded-full border border-[#E4DDD0] bg-white hover:bg-[#FAF7F0] text-xs font-semibold text-[#1B243B] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span className="hidden sm:inline">{t('backToStudentLogin')}</span>
@@ -327,12 +327,13 @@ export function CollectorLoginPage({
           <LanguageSwitch />
         </div>
       </header>
+      <PWAInstallButton variant="banner" />
 
       {/* Main Split Editorial Layout */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-10 flex items-center">
-        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
+      <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-8 sm:py-10 flex items-center">
+        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
           {/* Left Panel: Waste Collector Operations Overview */}
-          <section className="lg:col-span-5 bg-[#1B6B4A] text-white rounded-3xl p-7 sm:p-9 flex flex-col justify-between shadow-[0_14px_34px_rgba(27,107,74,0.2)] relative overflow-hidden">
+          <section className="lg:col-span-5 bg-[#1B6B4A] text-white rounded-3xl p-6 sm:p-8 flex flex-col justify-between shadow-[0_14px_34px_rgba(27,107,74,0.2)] relative overflow-hidden">
             <div
               aria-hidden="true"
               className="pointer-events-none absolute -top-24 -right-24 w-64 h-64 rounded-full bg-[#268C62]/45 blur-2xl"
@@ -344,10 +345,10 @@ export function CollectorLoginPage({
               </div>
 
               <div className="space-y-3">
-                <h1 className="text-3xl sm:text-4xl font-bold tracking-tight leading-tight">
+                <h1 className="text-2xl sm:text-3xl font-bold tracking-tight leading-tight">
                   {t('collectorDeskTitle')}
                 </h1>
-                <p className="text-sm sm:text-base text-white/85 leading-relaxed">
+                <p className="text-sm text-white/85 leading-relaxed">
                   {t('collectorDeskSubtitle')}
                 </p>
               </div>
@@ -381,8 +382,8 @@ export function CollectorLoginPage({
           </section>
 
           {/* Right Panel: Sign In / Create Account Card */}
-          <section className="lg:col-span-7 flex items-center">
-            <div className="w-full bg-white border border-[#E4DDD0] rounded-3xl p-6 sm:p-8 shadow-[0_8px_28px_rgba(27,36,59,0.06)] space-y-6">
+          <section className="lg:col-span-7 flex flex-col justify-center">
+            <div className="w-full bg-white border border-[#E4DDD0] rounded-3xl p-5 sm:p-8 shadow-[0_8px_28px_rgba(27,36,59,0.06)] space-y-6">
               {signedInNonCollector && user ? (
                 /* Signed-in Non-Collector Role Gate */
                 <div className="space-y-5 py-2">

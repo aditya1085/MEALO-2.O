@@ -461,7 +461,7 @@ export function CollectorHome({ onLogout }: CollectorHomeProps) {
           </div>
         </div>
 
-        {/* Quick Tab Switcher Bar (also mirrors AppShell navigation for fast desktop & mobile switching) */}
+        {/* Quick Tab Switcher Bar */}
         <div className="inline-flex flex-wrap rounded-2xl border border-[#E4DDD0] bg-white p-1 gap-1">
           <button
             type="button"

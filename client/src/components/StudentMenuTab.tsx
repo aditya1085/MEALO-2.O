@@ -523,7 +523,7 @@ export function StudentMenuTab({
       )}
 
       {isLoading ? (
-        <div className="grid grid-cols-1 min-[360px]:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 min-[360px]:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
           {[1, 2, 3, 4, 5, 6].map((slot) => (
             <div
               key={slot}
@@ -579,7 +579,7 @@ export function StudentMenuTab({
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
                 {readyToServeItems.map((item) => renderDishCard(item, linearCardIndex++))}
               </div>
             </section>
@@ -619,7 +619,7 @@ export function StudentMenuTab({
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
                 {madeToOrderItems.map((item) => renderDishCard(item, linearCardIndex++))}
               </div>
 

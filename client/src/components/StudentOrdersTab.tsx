@@ -203,11 +203,11 @@ export function StudentOrdersTab({
             cardRefs.current.delete(order.order_number);
           }
         }}
-        className={`rounded-3xl border p-5 sm:p-6 space-y-4 transition-shadow ${
+        className={`rounded-3xl border p-4 sm:p-6 space-y-4 transition-shadow ${
           isPendingPayment ? 'bg-[#FFFDF8] border-[#E5A11E]' : 'bg-white border-[#E4DDD0]'
         } ${isTracked ? 'ring-2 ring-[#17378C] shadow-[0_6px_24px_rgba(23,55,140,0.14)]' : ''}`}
       >
-        <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <span className="font-bold text-base text-[#17378C] tabular-nums">

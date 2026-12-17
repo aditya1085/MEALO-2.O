@@ -239,7 +239,7 @@ export function StaffOrdersTab({
                 setConfirmingCancelId(null);
                 setActiveQueueTab(tab.id);
               }}
-              className={`min-h-[48px] px-3 py-2 rounded-2xl border text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+              className={`min-h-[46px] px-3 py-2 rounded-2xl border text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
                 active
                   ? 'bg-[#17378C] border-[#17378C] text-white'
                   : tab.warn
@@ -360,7 +360,7 @@ export function StaffOrdersTab({
             return (
               <article
                 key={order.id}
-                className={`rounded-3xl border p-5 sm:p-6 space-y-4 ${
+                className={`rounded-3xl border p-4 sm:p-6 space-y-4 ${
                   isPendingPayment
                     ? 'bg-[#FFFDF7] border-[#E5A11E]'
                     : isNewHighlight

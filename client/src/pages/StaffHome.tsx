@@ -682,10 +682,26 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
   const queueTabLabel = openOrderCount > 0 ? `${t('navLiveOrders')} (${openOrderCount})` : t('navLiveOrders');
 
   const navItems: NavItem[] = [
-    { id: 'queue', label: queueTabLabel, icon: <ClipboardCheck className="w-5 h-5" aria-hidden="true" /> },
-    { id: 'soldout', label: t('navSoldOut'), icon: <Power className="w-5 h-5" aria-hidden="true" /> },
-    { id: 'walkin', label: t('navWalkIn'), icon: <PlusSquare className="w-5 h-5" aria-hidden="true" /> },
-    { id: 'waste', label: t('navWaste'), icon: <Trash2 className="w-5 h-5" aria-hidden="true" /> },
+    {
+      id: 'queue',
+      label: queueTabLabel,
+      icon: <ClipboardCheck className="w-5 h-5" aria-hidden="true" />,
+    },
+    {
+      id: 'soldout',
+      label: t('navSoldOut'),
+      icon: <Power className="w-5 h-5" aria-hidden="true" />,
+    },
+    {
+      id: 'walkin',
+      label: t('navWalkIn'),
+      icon: <PlusSquare className="w-5 h-5" aria-hidden="true" />,
+    },
+    {
+      id: 'waste',
+      label: t('navWaste'),
+      icon: <Trash2 className="w-5 h-5" aria-hidden="true" />,
+    },
   ];
 
   return (

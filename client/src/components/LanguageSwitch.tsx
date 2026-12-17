@@ -22,7 +22,7 @@ export function LanguageSwitch() {
         type="button"
         onClick={() => void changeLanguage('en')}
         aria-pressed={language === 'en'}
-        className={`px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+        className={`px-2 sm:px-3 py-1.5 min-h-[34px] text-[11px] sm:text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
           language === 'en'
             ? 'bg-[#17378C] text-white'
             : 'text-[#1B243B] hover:bg-[#E9EFFB]'
@@ -34,7 +34,7 @@ export function LanguageSwitch() {
         type="button"
         onClick={() => void changeLanguage('hi')}
         aria-pressed={language === 'hi'}
-        className={`px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+        className={`px-2 sm:px-3 py-1.5 min-h-[34px] text-[11px] sm:text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
           language === 'hi'
             ? 'bg-[#17378C] text-white'
             : 'text-[#1B243B] hover:bg-[#E9EFFB]'

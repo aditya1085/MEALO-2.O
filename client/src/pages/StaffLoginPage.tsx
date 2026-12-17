@@ -321,7 +321,7 @@ export function StaffLoginPage({
     <div className="min-h-screen flex flex-col mealo-paper-surface text-[#1B243B]">
       {/* Top Bar */}
       <header className="h-14 bg-white/95 backdrop-blur-sm border-b border-[#E4DDD0] px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
-        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           <span className="font-script text-2xl sm:text-3xl leading-none font-bold tracking-tight text-[#17378C] whitespace-nowrap shrink-0">
             {t('appName')}
           </span>
@@ -333,23 +333,24 @@ export function StaffLoginPage({
           </span>
         </div>
 
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0 min-w-0">
           <button
             type="button"
             onClick={onBackToMainLogin}
             aria-label={t('backToStudentLogin')}
             title={t('backToStudentLogin')}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#17378C] hover:underline cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-[#17378C] hover:underline cursor-pointer whitespace-nowrap"
           >
-            <ArrowLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" aria-hidden="true" />
+            <ArrowLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span className="hidden sm:inline">{t('backToStudentLogin')}</span>
           </button>
           <PWAInstallButton variant="header" />
           <LanguageSwitch />
         </div>
       </header>
+      <PWAInstallButton variant="banner" />
 
-      <main className="flex-1 flex items-center justify-center px-4 py-8 sm:py-12">
+      <main className="flex-1 flex items-center justify-center px-4 py-6 sm:py-10">
         <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
           {/* Left Cobalt Staff Desk Panel */}
           <aside className="lg:col-span-5 bg-[#17378C] text-[#FAF7F0] rounded-3xl p-7 sm:p-8 flex flex-col justify-between gap-6">
@@ -358,7 +359,7 @@ export function StaffLoginPage({
                 <ClipboardCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>{t('staffDeskKicker')}</span>
               </div>
-              <h2 className="text-3xl font-bold tracking-tight text-white mt-2.5 text-balance">
+              <h2 className="text-3xl font-bold tracking-tight text-white mt-2 text-balance">
                 {t('staffDeskTitle')}
               </h2>
               <p className="text-sm text-white/80 mt-2 leading-relaxed">{t('staffDeskSubtitle')}</p>
@@ -391,7 +392,7 @@ export function StaffLoginPage({
 
           {/* Right Auth Card */}
           <div className="lg:col-span-7 flex flex-col justify-center">
-            <section className="bg-white border border-[#E4DDD0] rounded-3xl p-6 sm:p-8 shadow-[0_2px_10px_rgba(23,55,140,0.05)]">
+            <section className="bg-white border border-[#E4DDD0] rounded-3xl p-5 sm:p-8 shadow-[0_2px_10px_rgba(23,55,140,0.05)]">
               {signedInNonStaff && user ? (
                 <div className="space-y-5">
                   <div className="flex items-start gap-3 p-4 rounded-2xl border border-[#E5A11E]/40 bg-[#E5A11E]/10">

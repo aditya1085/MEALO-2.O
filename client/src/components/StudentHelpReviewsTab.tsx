@@ -304,20 +304,20 @@ export function StudentHelpReviewsTab({
         <div
           role="tablist"
           aria-label={t('helpReviewsTitle')}
-          className="inline-flex items-center p-1 bg-white border border-[#E4DDD0] rounded-full self-start sm:self-auto"
+          className="inline-flex items-center p-1 bg-white border border-[#E4DDD0] rounded-full"
         >
           <button
             type="button"
             role="tab"
             aria-selected={section === 'reviews'}
             onClick={() => setSection('reviews')}
-            className={`min-h-[40px] px-4 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`min-h-[40px] px-4 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
               section === 'reviews'
                 ? 'bg-[#17378C] text-white'
                 : 'text-[#5A6275] hover:text-[#17378C]'
             }`}
           >
-            <Star className="w-3.5 h-3.5" aria-hidden="true" />
+            <Star className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>
               {t('sectionTabReviews')} ({reviews.length})
             </span>
@@ -327,13 +327,13 @@ export function StudentHelpReviewsTab({
             role="tab"
             aria-selected={section === 'helpdesk'}
             onClick={() => setSection('helpdesk')}
-            className={`min-h-[40px] px-4 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`min-h-[40px] px-4 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
               section === 'helpdesk'
                 ? 'bg-[#17378C] text-white'
                 : 'text-[#5A6275] hover:text-[#17378C]'
             }`}
           >
-            <LifeBuoy className="w-3.5 h-3.5" aria-hidden="true" />
+            <LifeBuoy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>
               {t('sectionTabHelpDesk')}
               {openTicketsCount > 0 ? ` (${openTicketsCount})` : ''}
@@ -636,7 +636,7 @@ export function StudentHelpReviewsTab({
                   return (
                     <article
                       key={review.id}
-                      className="bg-white border border-[#E4DDD0] rounded-3xl p-5 space-y-3"
+                      className="bg-white border border-[#E4DDD0] rounded-3xl p-4 sm:p-5 space-y-3"
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">

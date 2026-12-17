@@ -346,7 +346,7 @@ export function LoginPage({
         <span className="font-script text-2xl sm:text-3xl leading-none font-bold tracking-tight text-[#17378C] whitespace-nowrap shrink-0">
           {t('appName')}
         </span>
-        <div className="flex items-center gap-2 sm:gap-4 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-4 shrink-0">
           <button
             type="button"
             onClick={onOpenStaffLogin}
@@ -375,8 +375,9 @@ export function LoginPage({
           <LanguageSwitch />
         </div>
       </header>
+      <PWAInstallButton variant="banner" />
 
-      <main className="flex-1 flex items-center justify-center px-4 py-8 sm:py-12">
+      <main className="flex-1 flex items-center justify-center px-4 py-6 sm:py-10">
         <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
           {/* Left Cobalt Illustrated Brand Poster */}
           <aside className="lg:col-span-5 bg-[#17378C] text-[#FAF7F0] rounded-3xl p-7 sm:p-8 flex flex-col justify-between gap-6">
@@ -391,7 +392,7 @@ export function LoginPage({
               <CanteenPosterIllustration className="w-full max-w-[270px] h-auto" />
             </div>
 
-            <div className="border-t border-white/15 pt-4 flex items-center justify-between gap-2 text-xs text-white/80">
+            <div className="border-t border-white/15 pt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-white/80">
               <span>{t('howItWorksStep1')}</span>
               <span aria-hidden="true">·</span>
               <span>{t('howItWorksStep2')}</span>
@@ -402,7 +403,7 @@ export function LoginPage({
 
           {/* Right Auth Card */}
           <div className="lg:col-span-7 flex flex-col justify-center">
-            <section className="bg-white border border-[#E4DDD0] rounded-3xl p-6 sm:p-8 shadow-[0_2px_10px_rgba(23,55,140,0.05)]">
+            <section className="bg-white border border-[#E4DDD0] rounded-3xl p-5 sm:p-8 shadow-[0_2px_10px_rgba(23,55,140,0.05)]">
               {(view === 'signin' || view === 'signup') && (
                 <div className="inline-flex rounded-full border border-[#E4DDD0] bg-[#FAF7F0] p-1 mb-6">
                   <button
@@ -826,7 +827,7 @@ export function LoginPage({
                 </div>
               )}
             </section>
-            <div className="mt-4 bg-white/90 border border-[#E4DDD0] rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="mt-4 bg-white/90 border border-[#E4DDD0] rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-xs font-bold text-[#17378C]">{t('accountAppCardTitle')}</p>
                 <p className="text-[11px] text-[#5A6275] leading-snug">{t('accountAppCardHelper')}</p>

@@ -205,7 +205,7 @@ export function StudentCartTab({
           </div>
 
           {/* Token & Exact Payable Amount Header */}
-          <div className="bg-[#17378C] text-white rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="bg-[#17378C] text-white rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
             <div>
               <p className="text-xs font-medium text-white/75">{t('orderNumberLabel')}</p>
               <p className="text-3xl font-bold text-white tabular-nums">#{activeOrder.order_number}</p>
@@ -407,7 +407,7 @@ export function StudentCartTab({
             </div>
           </div>
 
-          <div className="bg-[#17378C] text-white rounded-2xl p-5 flex items-center justify-between gap-4">
+          <div className="bg-[#17378C] text-white rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 sm:gap-4">
             <div>
               <p className="text-xs font-medium text-white/75">{t('orderNumberLabel')}</p>
               <p className="text-3xl font-bold text-white tabular-nums">#{activeOrder.order_number}</p>
@@ -623,7 +623,7 @@ export function StudentCartTab({
               return (
                 <div
                   key={item.id}
-                  className={`p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
+                  className={`p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 ${
                     isOutOfStock ? 'bg-[#FDF4F3]' : ''
                   }`}
                 >
@@ -690,7 +690,7 @@ export function StudentCartTab({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2.5 self-end sm:self-center">
+                  <div className="flex items-center gap-2.5">
                     <div
                       className={`inline-flex items-center rounded-full px-0.5 ${
                         isOutOfStock ? 'bg-[#D4CCC0] text-[#5A6275]' : 'bg-[#17378C] text-white'

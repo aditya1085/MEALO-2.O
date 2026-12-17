@@ -1,4 +1,4 @@
-// Shared application chrome: 3-zone top bar with Get App & Account controls, desktop sidebar for Admin, and floating mobile tap bar.
+// Shared application chrome: 3-zone top bar, desktop sidebar for Admin, and single-row bottom navigation bar on mobile.
 
 import { LogOut, UserCircle2 } from 'lucide-react';
 import type { ReactNode } from 'react';
@@ -52,7 +52,7 @@ export function AppShell({
 
         {/* Zone 2: Single-line navigation links */}
         {variant === 'mobile-first' && navItems.length > 0 && (
-          <nav className="hidden md:flex items-center gap-4 lg:gap-6 min-w-0 overflow-x-auto" aria-label={t('appName')}>
+          <nav className="hidden md:flex items-center gap-5 lg:gap-6 min-w-0 overflow-x-auto" aria-label={t('appName')}>
             {navItems.map((item) => {
               const active = !accountActive && item.id === activeTab;
               return (
@@ -60,7 +60,7 @@ export function AppShell({
                   key={item.id}
                   type="button"
                   onClick={() => onTabChange(item.id)}
-                  className={`inline-flex items-center gap-1.5 lg:gap-2 py-1.5 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`inline-flex items-center gap-2 py-1.5 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? 'border-[#17378C] text-[#17378C]'
                       : 'border-transparent text-[#5A6275] hover:text-[#1B243B]'
@@ -68,7 +68,7 @@ export function AppShell({
                 >
                   <span
                     key={item.bumpKey ?? 0}
-                    className={`inline-flex items-center gap-1.5 lg:gap-2 ${item.bumpKey ? 'mealo-cart-bump' : ''}`}
+                    className={`inline-flex items-center gap-2 ${item.bumpKey ? 'mealo-cart-bump' : ''}`}
                   >
                     {item.icon}
                     <span>{item.label}</span>
@@ -88,7 +88,7 @@ export function AppShell({
               onClick={onOpenAccount}
               aria-label={t('navAccount')}
               title={t('navAccount')}
-              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[38px] text-xs font-semibold rounded-full border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] min-w-[36px] text-xs font-semibold rounded-full border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 accountActive
                   ? 'bg-[#17378C] border-[#17378C] text-white'
                   : 'border-[#E4DDD0] bg-white text-[#17378C] hover:bg-[#E9EFFB]'
@@ -104,7 +104,7 @@ export function AppShell({
             onClick={onLogout}
             aria-label={t('logout')}
             title={t('logout')}
-            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 min-h-[38px] text-xs font-semibold rounded-full border border-[#E4DDD0] bg-white text-[#C03B2B] hover:bg-[#FAF7F0] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 min-h-[36px] min-w-[36px] text-xs font-semibold rounded-full border border-[#E4DDD0] bg-white text-[#C03B2B] hover:bg-[#FAF7F0] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span className="hidden sm:inline">{t('logout')}</span>
@@ -112,9 +112,11 @@ export function AppShell({
         </div>
       </header>
 
+      <PWAInstallButton variant="banner" />
+
       {/* Main Content Area */}
       {variant === 'desktop-sidebar' ? (
-        <div className="flex-1 flex flex-col lg:flex-row max-w-7xl w-full mx-auto px-3 sm:px-6 py-5 sm:py-6 gap-5 lg:gap-6">
+        <div className="flex-1 flex flex-col lg:flex-row max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 gap-6">
           <aside className="lg:w-60 shrink-0">
             <nav className="bg-white border border-[#E4DDD0] rounded-2xl p-2 flex lg:flex-col gap-1 overflow-x-auto">
               {navItems.map((item) => {
@@ -146,16 +148,20 @@ export function AppShell({
           <main className="flex-1 min-w-0">{children}</main>
         </div>
       ) : (
-        <main className={`flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 py-5 sm:py-6 min-w-0 ${showBottomNav ? 'pb-24 md:pb-8' : ''}`}>
+        <main
+          className={`flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 min-w-0 ${
+            showBottomNav ? 'pb-24 md:pb-8' : ''
+          }`}
+        >
           {children}
         </main>
       )}
 
-      {/* Mobile Floating Tap Bar */}
+      {/* Floating Single-Row Bottom Navigation Bar on Mobile */}
       {showBottomNav && (
         <nav
           aria-label={t('appName')}
-          className="md:hidden fixed bottom-2 left-2.5 right-2.5 z-40 rounded-full bg-white/95 backdrop-blur-md border border-[#E4DDD0] shadow-[0_8px_24px_rgba(23,55,140,0.12)] px-1.5 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
+          className="md:hidden fixed bottom-3 left-3 right-3 z-40 max-w-md mx-auto bg-white/95 backdrop-blur-md border border-[#E4DDD0] rounded-2xl shadow-[0_8px_24px_rgba(23,55,140,0.12)] px-1.5 py-1.5"
         >
           <div
             className="grid gap-1"
@@ -168,8 +174,10 @@ export function AppShell({
                   key={item.id}
                   type="button"
                   onClick={() => onTabChange(item.id)}
-                  className={`flex flex-col items-center justify-center gap-0.5 rounded-full font-semibold transition-colors cursor-pointer min-w-0 ${
-                    isStaff ? 'min-h-[46px] text-[10px] leading-tight px-1 py-1' : 'min-h-[44px] text-[10px] sm:text-[11px] leading-tight px-1.5 py-1'
+                  className={`flex flex-col items-center justify-center gap-0.5 rounded-xl font-semibold transition-colors cursor-pointer min-w-0 ${
+                    isStaff
+                      ? 'min-h-[48px] text-[10px] leading-tight px-1 py-1.5'
+                      : 'min-h-[48px] text-[11px] leading-tight px-1.5 py-1.5'
                   } ${
                     active
                       ? 'bg-[#17378C] text-white'

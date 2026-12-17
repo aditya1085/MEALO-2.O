@@ -12,9 +12,13 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        useCredentials: true,
         devOptions: {
           enabled: true,
-          type: 'module',
+          type: 'classic',
+          navigateFallbackAllowlist: [
+            /^\/(?:login|student|staff|admin|waste_collector|collector)?(?:\/.*)?$/,
+          ],
         },
         includeAssets: [
           'icon.svg',

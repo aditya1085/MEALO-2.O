@@ -85,12 +85,38 @@ async function startServer(): Promise<void> {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
+    const disableHmr = process.env.DISABLE_HMR === 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        ...(process.env.DISABLE_HMR === 'true' ? {} : { hmr: { server: httpServer } }),
+        ...(disableHmr ? { hmr: false, ws: false } : { hmr: { server: httpServer } }),
       },
+      ...(disableHmr
+        ? {
+            plugins: [
+              {
+                name: 'mealo-disable-hmr-client-ws',
+                enforce: 'post' as const,
+                transform(code: string, id: string) {
+                  if (
+                    id.replace(/\\/g, '/').endsWith('/vite/dist/client/client.mjs') &&
+                    code.includes('transport.connect(createHMRHandler(handleMessage));')
+                  ) {
+                    return {
+                      code: code.replace(
+                        'transport.connect(createHMRHandler(handleMessage));',
+                        '/* HMR WebSocket disabled via DISABLE_HMR=true */'
+                      ),
+                      map: null,
+                    };
+                  }
+                  return undefined;
+                },
+              },
+            ],
+          }
+        : {}),
       appType: 'spa',
     });
     viteClose = () => vite.close();

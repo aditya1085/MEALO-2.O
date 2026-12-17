@@ -37,7 +37,66 @@ async function parseJsonOrThrow<T>(response: Response): Promise<T> {
   return data;
 }
 
-// --- Shared Upload & Notifications ---
+// --- Shared Upload, Canteens & Notifications ---
+
+export const DEFAULT_CANTEEN_OPTIONS: CanteenLocation[] = [
+  {
+    id: 'canteen_main',
+    name: 'Main Campus Canteen',
+    location: 'Central Academic Block Ground Floor',
+    is_active: 1,
+    created_at: '',
+  },
+  {
+    id: 'canteen_eng',
+    name: 'Engineering Block Canteen',
+    location: 'Engineering Wing Courtyard',
+    is_active: 1,
+    created_at: '',
+  },
+  {
+    id: 'canteen_hostel',
+    name: 'Hostel Mess & Canteen',
+    location: 'South Hostel Complex',
+    is_active: 1,
+    created_at: '',
+  },
+  {
+    id: 'canteen_foodcourt',
+    name: 'Central Food Court',
+    location: 'Student Activity Plaza',
+    is_active: 1,
+    created_at: '',
+  },
+];
+
+export async function fetchPublicWasteCanteens(): Promise<CanteenLocation[]> {
+  try {
+    const res = await fetch('/api/waste/canteens/public');
+    if (!res.ok) return DEFAULT_CANTEEN_OPTIONS;
+    const data = (await res.json()) as { canteens?: CanteenLocation[] };
+    return Array.isArray(data.canteens) && data.canteens.length > 0
+      ? data.canteens
+      : DEFAULT_CANTEEN_OPTIONS;
+  } catch {
+    return DEFAULT_CANTEEN_OPTIONS;
+  }
+}
+
+export async function fetchWasteCanteens(idToken: string): Promise<CanteenLocation[]> {
+  try {
+    const res = await fetch('/api/waste/canteens', {
+      headers: authHeaders(idToken, false),
+    });
+    if (!res.ok) return DEFAULT_CANTEEN_OPTIONS;
+    const data = (await res.json()) as { canteens?: CanteenLocation[] };
+    return Array.isArray(data.canteens) && data.canteens.length > 0
+      ? data.canteens
+      : DEFAULT_CANTEEN_OPTIONS;
+  } catch {
+    return DEFAULT_CANTEEN_OPTIONS;
+  }
+}
 
 export async function uploadWastePhoto(idToken: string, file: File): Promise<string> {
   const formData = new FormData();
@@ -269,6 +328,7 @@ export async function cancelStaffWasteRequest(
 
 export async function fetchCollectorDashboard(idToken: string): Promise<{
   collector: WasteCollectorProfile | null;
+  canteens?: CanteenLocation[];
   availableRequests: WasteManagementRecord[];
   acceptedRequests: WasteManagementRecord[];
   completedRequests: WasteManagementRecord[];

@@ -14,8 +14,12 @@ import {
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { LanguageSwitch } from '../components/LanguageSwitch';
+import { PWAInstallButton } from '../components/PWAInstallButton';
+import { WasteZoneSelect } from '../components/WasteZoneSelect';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import type { CanteenLocation } from '../lib/types';
+import { DEFAULT_CANTEEN_OPTIONS, fetchPublicWasteCanteens } from '../lib/wasteClient';
 
 type CollectorAuthView = 'signin' | 'signup' | 'verify' | 'forgot';
 
@@ -60,6 +64,7 @@ export function CollectorLoginPage({
   const [signupName, setSignupName] = useState('');
   const [signupPhone, setSignupPhone] = useState('');
   const [signupZone, setSignupZone] = useState('');
+  const [canteens, setCanteens] = useState<CanteenLocation[]>(DEFAULT_CANTEEN_OPTIONS);
   const [signupEmail, setSignupEmail] = useState('');
   const [signupPassword, setSignupPassword] = useState('');
   const [signupConfirm, setSignupConfirm] = useState('');
@@ -70,6 +75,12 @@ export function CollectorLoginPage({
 
   // Forgot password state
   const [forgotEmail, setForgotEmail] = useState('');
+
+  useEffect(() => {
+    void fetchPublicWasteCanteens().then((list) => {
+      if (list.length > 0) setCanteens(list);
+    });
+  }, []);
 
   useEffect(() => {
     if (pendingVerificationEmail) {
@@ -290,9 +301,9 @@ export function CollectorLoginPage({
   return (
     <div className="min-h-screen bg-[#FAF7F0] text-[#1B243B] flex flex-col">
       {/* Top Bar */}
-      <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-3">
+      <header className="w-full max-w-6xl mx-auto px-3 sm:px-6 py-3.5 sm:py-4 flex items-center justify-between gap-2 sm:gap-3">
         <div className="flex items-center gap-3 min-w-0">
-          <span className="font-script text-3xl leading-none font-bold tracking-tight text-[#17378C] whitespace-nowrap shrink-0">
+          <span className="font-script text-2xl sm:text-3xl leading-none font-bold tracking-tight text-[#17378C] whitespace-nowrap shrink-0">
             {t('appName')}
           </span>
           <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.14em] text-[#1B6B4A] pl-3 border-l border-[#E4DDD0]">
@@ -301,15 +312,18 @@ export function CollectorLoginPage({
           </span>
         </div>
 
-        <div className="flex items-center gap-2 sm:gap-3">
+        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           <button
             type="button"
             onClick={onBackToMainLogin}
-            className="min-h-[40px] px-3 py-1.5 rounded-full border border-[#E4DDD0] bg-white hover:bg-[#FAF7F0] text-xs font-semibold text-[#1B243B] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            aria-label={t('backToStudentLogin')}
+            title={t('backToStudentLogin')}
+            className="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-full border border-[#E4DDD0] bg-white hover:bg-[#FAF7F0] text-xs font-semibold text-[#1B243B] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
           >
-            <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{t('backToStudentLogin')}</span>
+            <ArrowLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">{t('backToStudentLogin')}</span>
           </button>
+          <PWAInstallButton variant="header" />
           <LanguageSwitch />
         </div>
       </header>
@@ -683,14 +697,12 @@ export function CollectorLoginPage({
                             >
                               {t('wasteCollectorZoneLabel')}
                             </label>
-                            <input
+                            <WasteZoneSelect
                               id="collector-signup-zone"
-                              type="text"
-                              maxLength={80}
                               value={signupZone}
-                              onChange={(e) => setSignupZone(e.target.value)}
-                              placeholder={t('collectorZonePlaceholder')}
-                              className="w-full min-h-[46px] px-4 py-2.5 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-2xl text-[#1B243B] placeholder:text-[#8E96A8] focus:outline-none focus:border-[#1B6B4A]"
+                              onChange={setSignupZone}
+                              canteens={canteens}
+                              accent="green"
                             />
                           </div>
                         </div>

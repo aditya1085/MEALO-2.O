@@ -26,6 +26,12 @@
   --status-cancelled: #C03B2B;
 }
 
+html,
+body {
+  overflow-x: clip;
+  max-width: 100%;
+}
+
 body {
   background-color: var(--mealo-cream);
   color: var(--mealo-ink);

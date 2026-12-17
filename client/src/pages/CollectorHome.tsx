@@ -20,10 +20,13 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { AccountProfileSection } from '../components/AccountProfileSection';
 import { AppShell, type NavItem } from '../components/AppShell';
+import { WasteZoneSelect } from '../components/WasteZoneSelect';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import type {
+  CanteenLocation,
   WasteCategory,
   WasteCollectorProfile,
   WasteManagementRecord,
@@ -32,6 +35,7 @@ import type {
 } from '../lib/types';
 import {
   acceptAvailableWasteRequest,
+  DEFAULT_CANTEEN_OPTIONS,
   fetchCollectorDashboard,
   fetchWasteNotifications,
   markAllWasteNotificationsAsRead,
@@ -84,7 +88,9 @@ export function CollectorHome({ onLogout }: CollectorHomeProps) {
   const { t } = useLanguage();
 
   const [activeTab, setActiveTab] = useState<CollectorTab>('available');
+  const [showAccount, setShowAccount] = useState(false);
   const [collector, setCollector] = useState<WasteCollectorProfile | null>(null);
+  const [canteens, setCanteens] = useState<CanteenLocation[]>(DEFAULT_CANTEEN_OPTIONS);
   const [availableRequests, setAvailableRequests] = useState<WasteManagementRecord[]>([]);
   const [acceptedRequests, setAcceptedRequests] = useState<WasteManagementRecord[]>([]);
   const [completedRequests, setCompletedRequests] = useState<WasteManagementRecord[]>([]);
@@ -129,8 +135,11 @@ export function CollectorHome({ onLogout }: CollectorHomeProps) {
           }
         }
         setCollector(activeCollector);
+        if (dashData.canteens && dashData.canteens.length > 0) {
+          setCanteens(dashData.canteens);
+        }
         if (!silent) {
-          setProfilePhoneDraft(activeCollector?.phone || '');
+          setProfilePhoneDraft(activeCollector?.phone || user.whatsapp_number || '');
           setProfileZoneDraft(activeCollector?.zone || '');
         }
         setAvailableRequests(dashData.availableRequests);
@@ -398,11 +407,28 @@ export function CollectorHome({ onLogout }: CollectorHomeProps) {
   return (
     <AppShell
       navItems={navItems}
-      activeTab={activeTab}
-      onTabChange={(tab) => setActiveTab(tab as CollectorTab)}
+      activeTab={showAccount ? '' : activeTab}
+      onTabChange={(tab) => {
+        setShowAccount(false);
+        setActiveTab(tab as CollectorTab);
+      }}
+      onOpenAccount={() => setShowAccount((prev) => !prev)}
+      accountActive={showAccount}
       onLogout={onLogout}
       variant="mobile-first"
     >
+      {showAccount ? (
+        <AccountProfileSection
+          collectorProfile={collector}
+          canteens={canteens}
+          onCollectorProfileUpdated={(updated) => {
+            setCollector(updated);
+            setProfilePhoneDraft(updated.phone || '');
+            setProfileZoneDraft(updated.zone || '');
+          }}
+          onBack={() => setShowAccount(false)}
+        />
+      ) : (
       <div className="space-y-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
@@ -529,14 +555,12 @@ export function CollectorHome({ onLogout }: CollectorHomeProps) {
                 >
                   {t('wasteCollectorZoneLabel')}
                 </label>
-                <input
+                <WasteZoneSelect
                   id="collector-profile-zone"
-                  type="text"
-                  maxLength={80}
                   value={profileZoneDraft}
-                  onChange={(e) => setProfileZoneDraft(e.target.value)}
-                  placeholder={t('collectorZonePlaceholder')}
-                  className="w-full min-h-[44px] px-3 py-2 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B] focus:outline-none focus:border-[#1B6B4A]"
+                  onChange={setProfileZoneDraft}
+                  canteens={canteens}
+                  accent="green"
                 />
               </div>
             </div>
@@ -897,6 +921,7 @@ export function CollectorHome({ onLogout }: CollectorHomeProps) {
           </div>
         )}
       </div>
+      )}
 
       {/* Photo Lightbox Modal */}
       {previewPhoto && (

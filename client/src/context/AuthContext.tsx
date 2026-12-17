@@ -31,7 +31,7 @@ import {
   googleProvider,
   workspaceAuth,
 } from '../lib/firebase';
-import { ensureUserProfile, updateOwnProfile } from '../lib/firestoreApi';
+import { ensureUserProfile, normalizeAccountPhoneInput, updateOwnProfile } from '../lib/firestoreApi';
 import { registerCollectorSelfProfile } from '../lib/wasteClient';
 import { useLanguage } from './LanguageContext';
 
@@ -109,7 +109,12 @@ interface AuthContextValue {
   refreshProfile: () => Promise<AuthUser | null>;
   sendPasswordReset: (email: string) => Promise<void>;
   updateCampusId: (campusId: string) => Promise<void>;
-  updateContactDetails: (updates: { campusId?: string }) => Promise<void>;
+  updateContactDetails: (updates: {
+    name?: string;
+    campusId?: string;
+    whatsappNumber?: string;
+    preferredLanguage?: Language;
+  }) => Promise<void>;
   getIdToken: () => Promise<string | null>;
   hasWorkspaceToken: boolean;
   authorizeGooglePicker: (forceRefresh?: boolean) => Promise<string>;
@@ -421,23 +426,65 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const updateContactDetails = useCallback(
-    async (updates: { campusId?: string }) => {
+    async (updates: {
+      name?: string;
+      campusId?: string;
+      whatsappNumber?: string;
+      preferredLanguage?: Language;
+    }) => {
       if (!user) return;
-      const payload: { campus_id?: string } = {};
-      if (typeof updates.campusId === 'string') {
+      const payload: {
+        name?: string;
+        campus_id?: string;
+        whatsapp_number?: string;
+        preferred_language?: Language;
+      } = {};
+      if (typeof updates.name === 'string') {
+        const trimmed = updates.name.trim().slice(0, 80);
+        if (trimmed.length >= 2) {
+          payload.name = trimmed;
+        }
+      }
+      if (typeof updates.campusId === 'string' && user.role !== 'staff') {
         payload.campus_id = updates.campusId.trim().toUpperCase();
       }
+      if (typeof updates.whatsappNumber === 'string') {
+        const normalizedPhone = normalizeAccountPhoneInput(updates.whatsappNumber);
+        if (normalizedPhone === null) {
+          throw new Error('invalid_phone_number');
+        }
+        payload.whatsapp_number = normalizedPhone;
+      }
+      if (updates.preferredLanguage === 'en' || updates.preferredLanguage === 'hi') {
+        payload.preferred_language = updates.preferredLanguage;
+      }
+
       await updateOwnProfile(user.uid, payload);
+
+      if (payload.name && auth.currentUser) {
+        void updateProfile(auth.currentUser, { displayName: payload.name }).catch(() => {});
+      }
+      if (payload.preferred_language) {
+        setLanguage(payload.preferred_language, true);
+      }
+
       setUser((prev) =>
         prev
           ? {
               ...prev,
+              ...(payload.name !== undefined ? { name: payload.name } : {}),
               ...(payload.campus_id !== undefined ? { campus_id: payload.campus_id || null } : {}),
+              ...(payload.whatsapp_number !== undefined
+                ? { whatsapp_number: payload.whatsapp_number || null }
+                : {}),
+              ...(payload.preferred_language !== undefined
+                ? { preferred_language: payload.preferred_language }
+                : {}),
             }
           : prev
       );
     },
-    [user]
+    [setLanguage, user]
   );
 
   const getIdToken = useCallback(async (): Promise<string | null> => {

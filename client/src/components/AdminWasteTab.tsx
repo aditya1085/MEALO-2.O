@@ -76,6 +76,7 @@ import {
   uploadWastePhoto,
   type AdminWasteFilterQuery,
 } from '../lib/wasteClient';
+import { WasteZoneSelect } from './WasteZoneSelect';
 
 interface AdminWasteTabProps {
   users: AuthUser[];
@@ -189,6 +190,7 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
   const [collectorZone, setCollectorZone] = useState('');
   const [isSavingCollector, setIsSavingCollector] = useState(false);
   const [togglingCollectorId, setTogglingCollectorId] = useState<string | null>(null);
+  const [collectorZoneDrafts, setCollectorZoneDrafts] = useState<Record<string, string>>({});
 
   // Add Canteen Form
   const [newCanteenName, setNewCanteenName] = useState('');
@@ -597,6 +599,30 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
       setErrorMessage(t('errorGeneric'));
     } finally {
       setIsSavingCollector(false);
+    }
+  }
+
+  async function handleUpdateCollectorZone(col: WasteCollectorProfile, nextZone: string) {
+    setTogglingCollectorId(col.id);
+    setErrorMessage(null);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error('missing_token');
+      const { collector } = await updateWasteCollectorAccount(token, col.id, {
+        zone: nextZone.trim(),
+      });
+      setCollectors((prev) => prev.map((c) => (c.id === collector.id ? collector : c)));
+      setCollectorZoneDrafts((prev) => {
+        const next = { ...prev };
+        delete next[col.id];
+        return next;
+      });
+      setNoticeMessage(t('wasteCollectorSavedNotice'));
+      window.setTimeout(() => setNoticeMessage(null), 3000);
+    } catch {
+      setErrorMessage(t('errorGeneric'));
+    } finally {
+      setTogglingCollectorId(null);
     }
   }
 
@@ -2283,14 +2309,12 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
                   <label htmlFor="wc-zone" className="block text-xs font-semibold text-[#5A6275]">
                     {t('wasteCollectorZoneLabel')}
                   </label>
-                  <input
+                  <WasteZoneSelect
                     id="wc-zone"
-                    type="text"
-                    maxLength={80}
                     value={collectorZone}
-                    onChange={(e) => setCollectorZone(e.target.value)}
-                    placeholder="e.g. North Wing / Cart #2"
-                    className="w-full min-h-[44px] px-3 py-2 text-sm bg-[#FAF7F0] border border-[#E4DDD0] rounded-xl text-[#1B243B]"
+                    onChange={setCollectorZone}
+                    canteens={canteens}
+                    accent="blue"
                   />
                 </div>
               </div>
@@ -2383,12 +2407,44 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E4DDD0]">
-                    {collectors.map((col) => (
+                    {collectors.map((col) => {
+                      const savedZone = col.zone || '';
+                      const zoneDraft = collectorZoneDrafts[col.id] ?? savedZone;
+                      const zoneDirty = zoneDraft.trim() !== savedZone.trim();
+                      return (
                       <tr key={col.id} className="hover:bg-[#FAF7F0]/70">
                         <td className="py-3 px-4 font-semibold text-[#1B243B]">{col.name}</td>
                         <td className="py-3 px-4 text-[#5A6275]">{col.email}</td>
-                        <td className="py-3 px-4 text-[#5A6275] tabular-nums">{col.phone || '—'}</td>
-                        <td className="py-3 px-4 text-[#5A6275]">{col.zone || '—'}</td>
+                        <td className="py-3 px-4 text-[#5A6275] tabular-nums whitespace-nowrap">{col.phone || '—'}</td>
+                        <td className="py-3 px-4 text-[#5A6275] min-w-[240px]">
+                          <div className="flex items-start gap-2">
+                            <div className="flex-1 min-w-0">
+                              <WasteZoneSelect
+                                compact
+                                ariaLabel={`${col.name} ${t('wasteCollectorZoneLabel')}`}
+                                value={zoneDraft}
+                                canteens={canteens}
+                                disabled={togglingCollectorId === col.id}
+                                onChange={(nextZone) =>
+                                  setCollectorZoneDrafts((prev) => ({
+                                    ...prev,
+                                    [col.id]: nextZone,
+                                  }))
+                                }
+                              />
+                            </div>
+                            {zoneDirty && (
+                              <button
+                                type="button"
+                                disabled={togglingCollectorId === col.id}
+                                onClick={() => void handleUpdateCollectorZone(col, zoneDraft)}
+                                className="min-h-[38px] px-3 py-1 rounded-xl bg-[#17378C] hover:bg-[#10286B] disabled:opacity-50 text-white text-xs font-bold shrink-0 cursor-pointer"
+                              >
+                                {t('adminSaveChanges')}
+                              </button>
+                            )}
+                          </div>
+                        </td>
                         <td className="py-3 px-4">
                           <span
                             className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold ${
@@ -2411,7 +2467,8 @@ export function AdminWasteTab({ users, onChangeUserRole }: AdminWasteTabProps) {
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

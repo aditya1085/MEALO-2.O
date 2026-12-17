@@ -11,9 +11,11 @@ import {
   Power,
   Recycle,
   RefreshCw,
+  UserCircle2,
   Users,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AccountProfileSection } from '../components/AccountProfileSection';
 import { AdminAvailabilityTab } from '../components/AdminAvailabilityTab';
 import { AdminDashboardTab } from '../components/AdminDashboardTab';
 import { AdminGmailTab } from '../components/AdminGmailTab';
@@ -90,7 +92,8 @@ type AdminTabId =
   | 'availability'
   | 'menu'
   | 'users'
-  | 'support';
+  | 'support'
+  | 'account';
 
 interface AdminHomeProps {
   onLogout: () => void;
@@ -817,6 +820,7 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
     { id: 'menu', label: t('navMenuManage'), icon: <BookOpen className="w-4 h-4" aria-hidden="true" /> },
     { id: 'users', label: usersNavLabel, icon: <Users className="w-4 h-4" aria-hidden="true" /> },
     { id: 'support', label: t('navAdminSupport'), icon: <LifeBuoy className="w-4 h-4" aria-hidden="true" /> },
+    { id: 'account', label: t('navAccount'), icon: <UserCircle2 className="w-4 h-4" aria-hidden="true" /> },
   ];
 
   return (
@@ -831,6 +835,8 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
         navItems={navItems}
         activeTab={activeTab}
         onTabChange={(tab) => setActiveTab(tab as AdminTabId)}
+        onOpenAccount={() => setActiveTab('account')}
+        accountActive={activeTab === 'account'}
         onLogout={onLogout}
         variant="desktop-sidebar"
       >
@@ -935,6 +941,10 @@ export function AdminHome({ onLogout, initialTab = 'overview' }: AdminHomeProps)
           tickets={supportTickets}
           merchant={paymentLedger?.merchant ?? paymentConfig?.merchant ?? null}
         />
+      )}
+
+      {activeTab === 'account' && (
+        <AccountProfileSection onBack={() => setActiveTab('overview')} />
       )}
       </AppShell>
     </AdminWorkspaceProvider>

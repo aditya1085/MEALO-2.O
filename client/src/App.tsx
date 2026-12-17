@@ -3,6 +3,7 @@
 import { Clock3, LogOut, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import type { UserRole } from './lib/api';
@@ -382,6 +383,7 @@ export default function App() {
     <ErrorBoundary>
       <LanguageProvider>
         <AuthProvider>
+          <OfflineIndicator />
           <RouterView />
         </AuthProvider>
       </LanguageProvider>

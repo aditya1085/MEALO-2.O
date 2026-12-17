@@ -344,6 +344,18 @@ function requireWasteRoles(...allowed: Array<'admin' | 'staff' | 'waste_collecto
 
 export const wasteRouter = Router();
 
+// Public non-PII campus canteen / waste-area list so Collector signup shows the same areas as Admin/Staff.
+wasteRouter.get('/canteens/public', (_req: Request, res: Response) => {
+  const canteens = listCanteens(true).map((c) => ({
+    id: c.id,
+    name: c.name,
+    location: c.location,
+    is_active: c.is_active,
+    created_at: c.created_at,
+  }));
+  res.json({ canteens });
+});
+
 wasteRouter.use(requireFirebaseVerifiedUser);
 
 // --- Step 4: Student Tray & Leftovers Return (Verified Student / Staff / Admin) ---
@@ -1134,8 +1146,10 @@ wasteRouter.get(
       collector && collector.is_active === 0 ? [] : listAvailableWasteRequests(150);
     const acceptedRequests = listCollectorAcceptedRequests(uid, 150);
     const completedRequests = listCollectorCompletedRequests(uid, 150);
+    const canteens = listCanteens(true);
     res.json({
       collector,
+      canteens,
       availableRequests,
       acceptedRequests,
       completedRequests,

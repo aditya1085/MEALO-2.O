@@ -2,6 +2,7 @@
 
 import { ClipboardCheck, PlusSquare, Power, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AccountProfileSection } from '../components/AccountProfileSection';
 import { AppShell, type NavItem } from '../components/AppShell';
 import { StaffOrdersTab } from '../components/StaffOrdersTab';
 import { StaffSoldOutTab } from '../components/StaffSoldOutTab';
@@ -60,6 +61,7 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
   const { language, t } = useLanguage();
 
   const [activeTab, setActiveTab] = useState<'queue' | 'soldout' | 'walkin' | 'waste'>('queue');
+  const [showAccount, setShowAccount] = useState(false);
   const [firestoreOrders, setFirestoreOrders] = useState<OrderRecord[]>([]);
   const [pendingOrders, setPendingOrders] = useState<OrderRecord[]>([]);
   const [isOrdersLoading, setIsOrdersLoading] = useState(true);
@@ -689,17 +691,24 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
   return (
     <AppShell
       navItems={navItems}
-      activeTab={activeTab}
+      activeTab={showAccount ? '' : activeTab}
       onTabChange={(tab) => {
+        setShowAccount(false);
         if (tab !== 'walkin') {
           setSavedWalkInOrder(null);
         }
         setActiveTab(tab as 'queue' | 'soldout' | 'walkin' | 'waste');
       }}
+      onOpenAccount={() => setShowAccount((prev) => !prev)}
+      accountActive={showAccount}
       onLogout={onLogout}
       variant="mobile-first"
     >
-      {activeTab === 'queue' && (
+      {showAccount ? (
+        <AccountProfileSection onBack={() => setShowAccount(false)} />
+      ) : (
+        <>
+          {activeTab === 'queue' && (
         <StaffOrdersTab
           orders={orders}
           isLoading={isOrdersLoading}
@@ -762,6 +771,8 @@ export function StaffHome({ onLogout }: StaffHomeProps) {
           errorMessage={wasteError}
           onLogWaste={handleLogWaste}
         />
+      )}
+        </>
       )}
     </AppShell>
   );

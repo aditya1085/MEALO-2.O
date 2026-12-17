@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { AccountProfileSection } from '../components/AccountProfileSection';
 import { AppShell, type NavItem } from '../components/AppShell';
 import { StudentCartTab } from '../components/StudentCartTab';
 import { StudentCounterTvTab } from '../components/StudentCounterTvTab';
@@ -90,9 +91,11 @@ export function StudentHome({
   const [activeTab, setActiveTab] = useState<'menu' | 'cart' | 'orders' | 'tv' | 'help'>(
     () => initialTab ?? 'menu'
   );
+  const [showAccount, setShowAccount] = useState(false);
 
   useEffect(() => {
     if (initialTab === 'orders' || trackedOrderNumber) {
+      setShowAccount(false);
       setActiveTab('orders');
     }
   }, [initialTab, trackedOrderNumber]);
@@ -870,8 +873,9 @@ export function StudentHome({
   return (
     <AppShell
       navItems={navItems}
-      activeTab={activeTab}
+      activeTab={showAccount ? '' : activeTab}
       onTabChange={(tab) => {
+        setShowAccount(false);
         if (tab !== 'cart') {
           setActiveCheckoutOrder(null);
           setActiveCheckoutDelivery(null);
@@ -881,9 +885,14 @@ export function StudentHome({
         }
         setActiveTab(tab as 'menu' | 'cart' | 'orders' | 'tv' | 'help');
       }}
+      onOpenAccount={() => setShowAccount((prev) => !prev)}
+      accountActive={showAccount}
       onLogout={onLogout}
       variant="mobile-first"
     >
+      {showAccount ? (
+        <AccountProfileSection onBack={() => setShowAccount(false)} />
+      ) : (
       <div key={activeTab} className="mealo-page-fade space-y-5">
         {liveAlert && (
           <div
@@ -1103,6 +1112,7 @@ export function StudentHome({
           />
         )}
       </div>
+      )}
     </AppShell>
   );
 }

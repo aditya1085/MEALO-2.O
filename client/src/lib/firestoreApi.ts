@@ -189,6 +189,10 @@ function mapUserDoc(docId: string, data: DocumentData): AuthUser {
     uid: typeof data.uid === 'string' ? data.uid : docId,
     name: typeof data.name === 'string' ? data.name : 'Campus User',
     campus_id: typeof data.campus_id === 'string' && data.campus_id.length > 0 ? data.campus_id : null,
+    whatsapp_number:
+      typeof data.whatsapp_number === 'string' && data.whatsapp_number.length > 0
+        ? data.whatsapp_number
+        : null,
     email: typeof data.email === 'string' ? data.email : '',
     role,
     preferred_language: data.preferred_language === 'hi' ? 'hi' : 'en',
@@ -428,11 +432,24 @@ export async function ensureUserProfile(
   }
 }
 
+const E164_PHONE_RE = /^\+[1-9]\d{7,14}$/;
+
+export function normalizeAccountPhoneInput(raw: string): string | null {
+  const cleaned = raw.trim().replace(/[\s\-().]/g, '');
+  if (!cleaned) return '';
+  if (E164_PHONE_RE.test(cleaned)) return cleaned;
+  if (/^\d{10}$/.test(cleaned)) return `+91${cleaned}`;
+  if (/^0\d{10}$/.test(cleaned)) return `+91${cleaned.slice(1)}`;
+  if (/^91\d{10}$/.test(cleaned)) return `+${cleaned}`;
+  return null;
+}
+
 export async function updateOwnProfile(
   uid: string,
   updates: {
     name?: string;
     campus_id?: string;
+    whatsapp_number?: string;
     preferred_language?: Language;
   }
 ): Promise<void> {
@@ -447,6 +464,13 @@ export async function updateOwnProfile(
   if (typeof updates.campus_id === 'string') {
     const normalized = updates.campus_id.trim().toUpperCase();
     patch.campus_id = CAMPUS_ID_RE.test(normalized) ? normalized : '';
+  }
+  if (typeof updates.whatsapp_number === 'string') {
+    const normalizedPhone = normalizeAccountPhoneInput(updates.whatsapp_number);
+    if (normalizedPhone === null) {
+      throw new Error('invalid_phone_number');
+    }
+    patch.whatsapp_number = normalizedPhone;
   }
   if (updates.preferred_language === 'en' || updates.preferred_language === 'hi') {
     patch.preferred_language = updates.preferred_language;

@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { LanguageSwitch } from '../components/LanguageSwitch';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import type { UserRole } from '../lib/api';
@@ -250,28 +251,31 @@ export function AdminLoginPage({
   return (
     <div className="min-h-screen flex flex-col mealo-paper-surface text-[#1B243B]">
       {/* Top Bar */}
-      <header className="h-14 bg-white/95 backdrop-blur-sm border-b border-[#E4DDD0] px-4 sm:px-6 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="font-script text-3xl leading-none font-bold tracking-tight text-[#17378C] whitespace-nowrap shrink-0">
+      <header className="h-14 bg-white/95 backdrop-blur-sm border-b border-[#E4DDD0] px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+          <span className="font-script text-2xl sm:text-3xl leading-none font-bold tracking-tight text-[#17378C] whitespace-nowrap shrink-0">
             {t('appName')}
           </span>
-          <span className="text-[#E4DDD0]" aria-hidden="true">
+          <span className="text-[#E4DDD0] hidden sm:inline" aria-hidden="true">
             /
           </span>
-          <span className="text-xs font-semibold uppercase tracking-wider text-[#5A6275] truncate">
+          <span className="hidden sm:inline text-xs font-semibold uppercase tracking-wider text-[#5A6275] truncate">
             {t('adminPortalLabel')}
           </span>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           <button
             type="button"
             onClick={onBackToStudentLogin}
+            aria-label={t('backToStudentLogin')}
+            title={t('backToStudentLogin')}
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#17378C] hover:underline cursor-pointer whitespace-nowrap"
           >
-            <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+            <ArrowLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">{t('backToStudentLogin')}</span>
           </button>
+          <PWAInstallButton variant="header" />
           <LanguageSwitch />
         </div>
       </header>

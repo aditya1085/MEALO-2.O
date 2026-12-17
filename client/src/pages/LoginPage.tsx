@@ -18,6 +18,7 @@ import {
 import { useEffect, useState, type FormEvent } from 'react';
 import { CanteenPosterIllustration } from '../components/CafeDoodles';
 import { LanguageSwitch } from '../components/LanguageSwitch';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 
@@ -341,15 +342,15 @@ export function LoginPage({
   return (
     <div className="min-h-screen flex flex-col mealo-paper-surface text-[#1B243B]">
       {/* Top Bar */}
-      <header className="h-14 bg-white/95 backdrop-blur-sm border-b border-[#E4DDD0] px-4 sm:px-6 flex items-center justify-between gap-4">
-        <span className="font-script text-3xl leading-none font-bold tracking-tight text-[#17378C] whitespace-nowrap shrink-0">
+      <header className="h-14 bg-white/95 backdrop-blur-sm border-b border-[#E4DDD0] px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
+        <span className="font-script text-2xl sm:text-3xl leading-none font-bold tracking-tight text-[#17378C] whitespace-nowrap shrink-0">
           {t('appName')}
         </span>
-        <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-4 shrink-0">
           <button
             type="button"
             onClick={onOpenStaffLogin}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#17378C] hover:underline cursor-pointer whitespace-nowrap"
+            className="hidden md:inline-flex items-center gap-1.5 text-xs font-semibold text-[#17378C] hover:underline cursor-pointer whitespace-nowrap"
           >
             <ClipboardCheck className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{t('staffLoginLink')}</span>
@@ -357,7 +358,7 @@ export function LoginPage({
           <button
             type="button"
             onClick={onOpenCollectorLogin}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B6B4A] hover:underline cursor-pointer whitespace-nowrap"
+            className="hidden md:inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B6B4A] hover:underline cursor-pointer whitespace-nowrap"
           >
             <Truck className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{t('collectorLoginLink')}</span>
@@ -365,11 +366,12 @@ export function LoginPage({
           <button
             type="button"
             onClick={onOpenAdminLogin}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#17378C] hover:underline cursor-pointer whitespace-nowrap"
+            className="hidden md:inline-flex items-center gap-1.5 text-xs font-semibold text-[#17378C] hover:underline cursor-pointer whitespace-nowrap"
           >
             <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{t('adminLoginLink')}</span>
           </button>
+          <PWAInstallButton variant="header" />
           <LanguageSwitch />
         </div>
       </header>
@@ -824,6 +826,13 @@ export function LoginPage({
                 </div>
               )}
             </section>
+            <div className="mt-4 bg-white/90 border border-[#E4DDD0] rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-[#17378C]">{t('accountAppCardTitle')}</p>
+                <p className="text-[11px] text-[#5A6275] leading-snug">{t('accountAppCardHelper')}</p>
+              </div>
+              <PWAInstallButton variant="pill" showInstalledBadge />
+            </div>
           </div>
         </div>
       </main>
